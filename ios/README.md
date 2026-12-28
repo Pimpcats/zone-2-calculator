@@ -20,6 +20,25 @@ A Polar-style live dashboard shows:
 
 Set your age, sex, weight and target zone in **Settings (gear icon)**.
 
+## Walk Test
+Open **Walk Test** and optionally connect a Bluetooth heart-rate strap. Tap **Begin walk**.
+Set the treadmill yourself, then tap **Start 5 minutes** for each step. Walk at 2.0 mph
+on the flat to warm up, then at 2.5 mph at 0%, 1%, 2% and 3% incline. Finish at
+2.0 mph on the flat. Allow extra time for setup and check-ins. The app pauses the timer
+when you leave it. It never operates the treadmill.
+
+In each final minute, say the sentence on screen. At the end, choose how it felt and
+rate effort from 1 to 10. A few words at a time or an effort of 5 or more leads directly
+to the cool-down. Use **Too hard? Cool down** sooner if needed. Stop the treadmill
+if you feel unwell. **End** discards the walk. Turn on voice in Settings for spoken cues.
+
+The first middle step with a full sentence, quicker breathing and effort 3–4 is a
+starting suggestion. Repeat on three separate days to see whether one setting felt
+comfortable each day. The test keeps up to three daily results locally, separate from
+workouts. If a strap supplies readings in at least 30 distinct seconds of the final
+minute, the report includes their average (one reading per second). The talk check
+estimates conversational effort only. It cannot determine FatMax or change zone alerts.
+
 ## How it works
 - `bluetooth-central` background mode + CoreBluetooth **state restoration** keep the BLE
   connection alive while backgrounded and across relaunches.

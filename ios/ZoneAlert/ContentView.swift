@@ -50,6 +50,8 @@ struct ContentView: View {
         TabView {
             WorkoutView(vm: vm, store: store)
                 .tabItem { Label("Workout", systemImage: "figure.run") }
+            WalkTestView(vm: vm, hrm: vm.hrm)
+                .tabItem { Label("Walk Test", systemImage: "figure.walk") }
             VO2MaxView(vm: vm, restingHR: $restingHR,
                        useMeasuredMax: $useMeasuredMax, measuredMax: $measuredMax,
                        customBand: $customBand, floorBpmManual: $floorBpmManual,
