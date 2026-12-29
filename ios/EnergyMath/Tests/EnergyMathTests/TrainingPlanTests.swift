@@ -232,4 +232,108 @@ final class TrainingPlanTests: XCTestCase {
         plan.exercises.append(LiftTarget(id: "pull"))
         XCTAssertFalse(plan.valid)
     }
+    func testLaterRowCanBeEditedAndCheckedBeforeEarlierRows() throws {
+        var book = GymBook(anchor: date())
+        var day = book.day(date(), calendar)
+        let lift = GymMove.lower[0]
+        var plan = day.plan
+        plan.exercises = [LiftTarget(id: lift.id, sets: 3, reps: 11, pounds: 45)]
+        XCTAssertTrue(day.apply(plan))
+        day.changeRow(GymDraft(reps: 9, load: "50,5"), move: lift, slot: 2)
+        XCTAssertFalse(day.warm)
+        XCTAssertEqual(day.protectedCount(lift), 3)
+        XCTAssertEqual(day.firstOpen(lift), 0)
+        XCTAssertEqual(day.draft(lift, previous: nil).pounds, 45)
+        day.toggleRow(lift, slot: 2, previous: nil)
+        XCTAssertTrue(day.warm)
+        XCTAssertFalse(day.hasDraft(lift, slot: 2))
+        XCTAssertEqual(day.entry(lift, slot: 2), GymSet(move: lift.id, reps: 9, pounds: 50.5))
+        XCTAssertNil(day.entry(lift, slot: 0))
+        XCTAssertEqual(day.firstOpen(lift), 0)
+        plan.exercises[0].sets = 2
+        XCTAssertFalse(day.apply(plan))
+
+        day.changeRow(GymDraft(reps: 10, load: "55"), move: lift, slot: 2)
+        day.changeRow(GymDraft(reps: 0, load: "-1"), move: lift, slot: 2)
+        XCTAssertEqual(day.sets.count, 1)
+        XCTAssertEqual(day.entry(lift, slot: 2), GymSet(move: lift.id, reps: 10, pounds: 55))
+        book.save(day, calendar)
+        var restored = try roundTrip(book).day(date(), calendar)
+        XCTAssertEqual(restored.entry(lift, slot: 2), day.entry(lift, slot: 2))
+        restored.toggleRow(lift, slot: 2, previous: nil)
+        XCTAssertNil(restored.entry(lift, slot: 2))
+        XCTAssertEqual(restored.rowDraft(lift, slot: 2, previous: nil), GymDraft(reps: 10, load: "55"))
+        XCTAssertFalse(restored.apply(plan))
+        restored.toggleRow(lift, slot: 2, previous: nil)
+        XCTAssertEqual(restored.entry(lift, slot: 2), day.entry(lift, slot: 2))
+        restored.toggleRow(lift, slot: 2, previous: nil)
+        restored.clearRow(lift, slot: 2)
+        XCTAssertFalse(restored.hasDraft(lift, slot: 2))
+        XCTAssertEqual(restored.protectedCount(lift), 0)
+        XCTAssertTrue(restored.apply(plan))
+        restored.toggleRow(lift, slot: 1, previous: nil)
+        XCTAssertEqual(restored.entry(lift, slot: 1), GymSet(move: lift.id, reps: 11, pounds: 45))
+    }
+
+    func testGuidedModeFillsHolesAndPreservesDraftsWhenAnEarlierSetIsUnchecked() throws {
+        var day = GymDay(date: date(), week: 2, focus: .glutes, warm: true)
+        let press = GymMove.lower[1]
+        let thrust = GymMove.lower[0]
+        let first = GymDraft(reps: 8, load: "26")
+        let second = GymDraft(reps: 4, load: "30")
+        day.editDraft(first, for: press)
+        day.changeRow(second, move: press, slot: 1)
+        day.toggleRow(thrust, slot: 1, previous: nil)
+        day.append(try XCTUnwrap(day.draft(press, previous: nil).entry(for: press)))
+        XCTAssertEqual(day.firstOpen(press), 1)
+        XCTAssertEqual(day.draft(press, previous: nil), second)
+        day.toggleRow(press, slot: 0, previous: nil)
+        XCTAssertEqual(day.draft(press, previous: nil), first)
+        XCTAssertEqual(day.rowDraft(press, slot: 1, previous: nil), second)
+        day.toggleRow(press, slot: 1, previous: nil)
+        day.append(try XCTUnwrap(day.draft(press, previous: nil).entry(for: press)))
+        XCTAssertNil(day.firstOpen(press))
+        XCTAssertEqual(day.entry(press, slot: 0)?.reps, 8)
+        XCTAssertEqual(day.entry(press, slot: 1)?.reps, 4)
+        XCTAssertEqual(day.sets.map(\.move), [thrust.id, press.id, press.id])
+        XCTAssertTrue(day.removeSet(1))
+        XCTAssertEqual(day.firstOpen(press), 1)
+        XCTAssertEqual(day.entry(press, slot: 0)?.reps, 8)
+        XCTAssertNotNil(day.entry(thrust, slot: 1))
+    }
+
+    func testUnslottedLegacyLogsAndDraftResumeWithoutRenumberingAfterRemoval() throws {
+        let raw = #"{"date":43200,"week":2,"focus":"Glutes","warm":true,"sets":[{"move":"press","reps":8},{"move":"thrust","reps":10},{"move":"press","reps":12}],"drafts":{"thrust":{"reps":3,"load":"45"}}}"#
+        var day = try JSONDecoder().decode(GymDay.self, from: Data(raw.utf8))
+        let press = GymMove.lower[1]
+        let thrust = GymMove.lower[0]
+        XCTAssertEqual(day.entry(press, slot: 1)?.reps, 12)
+        XCTAssertEqual(day.entry(thrust, slot: 0)?.reps, 10)
+        XCTAssertEqual(day.rowDraft(thrust, slot: 1, previous: nil).reps, 3)
+        XCTAssertTrue(day.removeSet(0))
+        XCTAssertNil(day.entry(press, slot: 0))
+        XCTAssertEqual(day.entry(press, slot: 1)?.reps, 12)
+        XCTAssertEqual(day.firstOpen(press), 0)
+        XCTAssertEqual(day.firstOpen(thrust), 1)
+    }
+
+    func testBadRowsDoNotStartSessionOrCorruptLog() {
+        var day = GymDay(date: date(), week: 1, focus: .glutes)
+        let move = GymMove.lower[0]
+        for slot in [-1, 1, 20] {
+            day.changeRow(GymDraft(reps: 8), move: move, slot: slot)
+            day.toggleRow(move, slot: slot, previous: nil)
+            XCTAssertFalse(day.hasDraft(move, slot: slot))
+        }
+        day.toggleRow(GymMove.upper[0], slot: 0, previous: nil)
+        day.changeRow(GymDraft(reps: 8, load: "12..5"), move: move, slot: 0)
+        day.toggleRow(move, slot: 0, previous: nil)
+        XCTAssertTrue(day.sets.isEmpty)
+        XCTAssertFalse(day.warm)
+        XCTAssertTrue(day.hasDraft(move, slot: 0))
+        day.clearRow(move, slot: 0)
+        day.toggleRow(move, slot: 0, previous: nil)
+        day.clearRow(move, slot: 0)
+        XCTAssertEqual(day.entry(move, slot: 0)?.reps, 8)
+    }
 }

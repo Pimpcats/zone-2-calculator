@@ -9,25 +9,25 @@ work/do other things, and fires a notification (sound + banner) the moment your 
 rate falls out of zone.
 
 ## Today
-Open **Today** to see the current session. Tap a date to preview another day this week.
-The week button shows the full schedule and controls for rest time, cardio duration,
-meal visibility and training week. **Edit workout** changes the selected date or repeats a plan on that weekday.
-Choose any date in the week menu to reach other weeks. Expand an exercise to edit its
-sets, reps, seconds or target weight, or move it up or down. Add a built-in or custom
-exercise and adjust cardio minutes. To remove an exercise with saved progress, clear
-its unfinished set or remove its completed sets in **Set log** first. The Monday–Sunday schedule is glutes, upper body, light glutes,
-abs, glutes, abs and rest. There is no scheduled cardio on Wednesday or Sunday.
+**Today** is the workout sheet. Tap a day or use the date picker to move between weeks.
+Change the workout name, set count, rep goal, target load and cardio minutes right on
+the page. Use the arrows to reorder, the info icon for the exercise guide, or add a
+built-in or custom exercise below the list. Changes apply to the date. Tap **Repeat**
+to copy the current targets to that weekday in future weeks. Logged sessions are kept.
 
-**Start workout** guides a five-minute warm-up and one set at a time. Check the
-start and finish drawings, adjust the rep count, optionally enter weight in pounds,
-and tap **Log set**. Tap + once per rep, tap a number to count through it, or use
-the target count. Every set keeps its own weight. A blank weight is allowed. The
-next set starts at zero reps. **Set log** lets you edit or remove individual sets,
-including from **Progress → Training log**. Switch exercises if equipment is busy.
-The guided session remembers unfinished reps and weight on this device. Rest defaults to 90
-seconds. **Close** preserves logged sets on the device. **Undo** removes the most
-recent set while the guide is open. **Progress** lists strength history separately
-from cardio. The strength log is local and is outside the cardio backup and Apple Health.
+Each set has its own weight in pounds and rep counter. Tap **+** once per rep, or
+tap the number to use the target. Tap the circle to finish the set. Checking a row at
+zero logs its target. Correct a checked row in place, or uncheck it to keep the
+values as a draft. **Clear set** removes an unchecked draft. Exercises with logged
+sets or partial reps are protected from removal until their rows are cleared.
+If today's first set is logged manually the guide treats the warm-up as complete.
+
+**Start workout** offers a timed warm-up and guidance one set at a time. Targets and
+completed sets remain editable on that screen. Rest defaults to 90 seconds. Partial
+rep counts and weights survive a switch between exercises or closing the guide.
+**Progress** lets you correct strength rows and saved cardio sessions where they
+appear. Strength changes save immediately. Cardio edits have inline Save and Cancel
+controls. The strength log is local and outside the cardio backup and Apple Health.
 
 Week one uses one set per exercise. Repeat a week as needed. Starting in week two,
 the plan adds sets except on light days and for hip abduction. After week four the

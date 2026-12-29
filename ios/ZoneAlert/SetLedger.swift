@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Both the live coach and the set editor use the same rep + load controls.
+/// One-tap counting and direct load entry in the guided session.
 struct RepCounter: View {
     let move: GymMove
     let goal: Int
@@ -82,152 +82,135 @@ struct RepCounter: View {
     }
 }
 
-/// This sheet uses the date as the source of truth, so a correction immediately
-/// updates the session guide, completion dial and training history.
-struct SetLedger: View {
+/// The same set rows appear on Today, in the guided workout and in Progress.
+/// A completed row stays in its original position if an earlier one is unchecked.
+struct LiveSetList: View {
     let date: Date
+    let move: GymMove
+    var completedOnly = false
+    var skipCurrent = false
     @EnvironmentObject private var studio: Studio
-    @Environment(\.dismiss) private var dismiss
-    @State private var editing: Entry?
-    @State private var editPlan = false
     private var day: GymDay { studio.book.day(date) }
-
-    private struct Entry: Identifiable {
-        let id = UUID()
-        let move: GymMove
-        let index: Int?
-        let number: Int
+    private var slots: [Int] {
+        (0..<day.total(move)).filter {
+            (!skipCurrent || $0 != day.firstOpen(move)) &&
+                (!completedOnly || day.entry(move, slot: $0) != nil || day.hasDraft(move, slot: $0))
+        }
     }
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(day.title).font(.title2.bold())
-                            Text(date, style: .date).foregroundColor(ZA.muted)
-                        }
-                        Spacer()
-                        if day.planned > 0 { SetDial(day: day) }
-                    }
-                    Button("Edit workout") { editPlan = true }
-                } footer: {
-                    Text("Tap a saved set to correct it, or log the next set. Leave weight blank for bodyweight exercises.")
-                }.listRowBackground(ZA.panel)
-                ForEach(day.moves) { move in
-                    group(move)
+        if !slots.isEmpty {
+            VStack(spacing: 5) {
+                HStack {
+                    Text("Set").frame(width: 28)
+                    Text("lb").frame(maxWidth: .infinity)
+                    Text(move.unit).frame(width: 123)
+                    Text("Done").frame(width: 42)
+                }.font(.caption.weight(.semibold)).foregroundColor(ZA.muted)
+                ForEach(slots, id: \.self) { slot in
+                    LiveSetRow(date: date, move: move, slot: slot)
                 }
             }
-            .scrollContentBackground(.hidden).background(ZA.ink)
-            .navigationTitle("Set log").navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Done") { dismiss() } }
-            .sheet(isPresented: $editPlan) { WorkoutEditor(day: day) }
-            .sheet(item: $editing) { row in
-                let previous = studio.book.latest(row.move, before: date)
-                EditSet(day: day, move: row.move, index: row.index, number: row.number, previous: previous)
-            }
-        }.tint(ZA.lime)
-    }
-
-    private func group(_ move: GymMove) -> some View {
-        let indices = day.sets.indices.filter { day.sets[$0].move == move.id }
-        let draft = day.drafts?[move.id]
-        return Section {
-            ForEach(Array(indices.enumerated()), id: \.element) { n, index in
-                let saved = day.sets[index]
-                Button {
-                    editing = Entry(move: move, index: index, number: n + 1)
-                } label: {
-                    HStack {
-                        Image(systemName: "checkmark.circle.fill").foregroundColor(ZA.lime)
-                        Text("Set \(n + 1)").fontWeight(.semibold)
-                        Spacer()
-                        Text(saved.description(for: move)).monospacedDigit()
-                        Image(systemName: "pencil").foregroundColor(ZA.muted)
-                    }.foregroundColor(.white).frame(minHeight: 38).contentShape(Rectangle())
-                }
-            }
-            if indices.count < day.total(move) {
-                Button {
-                    editing = Entry(move: move, index: nil, number: indices.count + 1)
-                } label: {
-                    HStack {
-                        Label("Log set \(indices.count + 1)", systemImage: "plus.circle")
-                        Spacer()
-                        if let draft {
-                            Text("\(draft.reps) \(move.unit) so far").font(.caption)
-                        }
-                    }.frame(minHeight: 38)
-                }
-            }
-        } header: {
-            Text("\(move.name) · \(day.total(move)) × \(day.target(move))")
-        }.listRowBackground(ZA.panel)
+        }
     }
 }
 
-private struct EditSet: View {
-    let day: GymDay
+private struct LiveSetRow: View {
+    let date: Date
     let move: GymMove
-    let index: Int?
-    let number: Int
-    @State private var draft: GymDraft
-    @State private var confirm = false
+    let slot: Int
     @EnvironmentObject private var studio: Studio
-    @Environment(\.dismiss) private var dismiss
+    @State private var writing = ""
+    @FocusState private var typing: Bool
+    private var day: GymDay { studio.book.day(date) }
+    private var previous: GymSet? { studio.book.latest(move, before: date) }
+    private var done: Bool { day.entry(move, slot: slot) != nil }
+    private var value: GymDraft { day.rowDraft(move, slot: slot, previous: previous) }
+    private var invalid: Bool { !GymDraft(load: typing ? writing : value.load).validLoad }
 
-    init(day: GymDay, move: GymMove, index: Int?, number: Int, previous: GymSet?) {
-        self.day = day
-        self.move = move
-        self.index = index
-        self.number = number
-        if let index {
-            let saved = day.sets[index]
-            _draft = State(initialValue: GymDraft(reps: saved.reps, load: GymDraft.format(saved.pounds)))
-        } else {
-            _draft = State(initialValue: day.draft(move, previous: previous))
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Text("\(slot + 1)").font(.subheadline.bold()).frame(width: 28)
+                TextField("—", text: Binding(
+                    get: { typing ? writing : value.load },
+                    set: { raw in
+                        writing = raw
+                        var updated = value
+                        updated.load = raw
+                        if updated.validLoad || !done { change(updated) }
+                    }
+                ))
+                .keyboardType(.decimalPad).multilineTextAlignment(.center)
+                .focused($typing).textFieldStyle(.plain)
+                .font(.subheadline.bold().monospacedDigit()).minimumScaleFactor(0.7)
+                .frame(minWidth: 40, maxWidth: .infinity, minHeight: 40)
+                .background(ZA.ink.opacity(0.6), in: RoundedRectangle(cornerRadius: 10))
+                .onChange(of: typing) { focused in
+                    if focused { writing = value.load }
+                }
+                .accessibilityLabel("Pounds for set \(slot + 1)")
+                HStack(spacing: 0) {
+                    Button { count(value.reps - 1) } label: {
+                        Image(systemName: "minus").frame(width: 39, height: 42)
+                    }.disabled(value.reps <= (done ? 1 : 0))
+                        .accessibilityLabel("Subtract one from set \(slot + 1)")
+                    Button {
+                        if !done { count(value.reps == 0 ? day.goal(move) : 0) }
+                    } label: {
+                        Text(value.reps == 0 ? "0" : String(value.reps))
+                            .font(.body.bold().monospacedDigit())
+                            .frame(width: 45, height: 42)
+                    }
+                    .disabled(done).foregroundColor(done ? ZA.lime : .white)
+                    .accessibilityLabel("\(value.reps) \(move.unit), set \(slot + 1)")
+                    .accessibilityHint(done ? "" : "Toggle between zero and the goal")
+                    Button { count(value.reps + 1) } label: {
+                        Image(systemName: "plus").frame(width: 39, height: 42)
+                    }.disabled(value.reps == 99)
+                        .accessibilityLabel("Add one to set \(slot + 1)")
+                }
+                .font(.subheadline.weight(.bold))
+                .background(ZA.raised, in: RoundedRectangle(cornerRadius: 11))
+                Button {
+                    typing = false
+                    let last = previous
+                    studio.update(date) { $0.toggleRow(move, slot: slot, previous: last) }
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                } label: {
+                    Image(systemName: done ? "checkmark.circle.fill" : "circle")
+                        .font(.title2.weight(.medium)).foregroundColor(done ? ZA.lime : ZA.muted)
+                        .frame(width: 42, height: 44).contentShape(Rectangle())
+                }
+                .disabled(invalid && !done)
+                .accessibilityLabel(done ? "Reopen set \(slot + 1)" : "Complete set \(slot + 1)")
+                .accessibilityHint(!done && value.reps == 0 ? "Logs the planned \(day.goal(move)) \(move.unit)" : "")
+            }
+            .buttonStyle(.plain)
+            if invalid {
+                Text("Use a positive weight under 10,000 lb or leave it blank.").font(.caption).foregroundColor(ZA.orange)
+            }
+            if typing || (!done && day.hasDraft(move, slot: slot)) {
+                HStack {
+                    if !done && day.hasDraft(move, slot: slot) {
+                        Button("Clear set \(slot + 1)") {
+                            typing = false
+                            studio.update(date) { $0.clearRow(move, slot: slot) }
+                        }.foregroundColor(ZA.muted)
+                    }
+                    Spacer()
+                    if typing { Button("Done") { typing = false }.disabled(invalid) }
+                }.font(.footnote.bold()).frame(minHeight: 32).buttonStyle(.borderless)
+            }
         }
     }
 
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    Text(move.name).font(.title.bold())
-                    Text("Target · " + day.target(move)).studioCaption(day.focus.tint)
-                    RepCounter(move: move, goal: day.goal(move), draft: $draft)
-                    Button(index == nil ? "Log set" : "Save changes") {
-                        guard let entry = draft.entry(for: move) else { return }
-                        studio.update(day.date) { current in
-                            if let index {
-                                current.revise(index, with: entry)
-                            } else {
-                                current.warm = true
-                                current.append(entry)
-                            }
-                        }
-                        dismiss()
-                    }.buttonStyle(StudioCTA()).disabled(draft.entry(for: move) == nil)
-                    if index != nil || day.drafts?[move.id] != nil {
-                        Button(index == nil ? "Clear unfinished set" : "Delete set", role: .destructive) {
-                            confirm = true
-                        }.frame(minHeight: 44)
-                        .confirmationDialog("Remove this set?", isPresented: $confirm, titleVisibility: .visible) {
-                            Button("Remove", role: .destructive) {
-                                studio.update(day.date) { current in
-                                    if let index { current.removeSet(index) }
-                                    else { current.drafts?[move.id] = nil }
-                                }
-                                dismiss()
-                            }
-                        }
-                    }
-                }.padding(18)
-            }
-            .background(ZA.ink.ignoresSafeArea())
-            .navigationTitle("Set \(number)").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
-        }
+    private func change(_ draft: GymDraft) {
+        studio.update(date) { $0.changeRow(draft, move: move, slot: slot) }
+    }
+    private func count(_ reps: Int) {
+        var updated = value
+        updated.mark(reps)
+        change(updated)
     }
 }

@@ -1122,145 +1122,126 @@ struct ManualWorkoutSheet: View {
     }
 }
 
-/// Edit a saved workout — fix numbers, or "complete" a session you only half-recorded.
-/// Completing scales the workout's own per-minute rates up to the real duration; if the
-/// record is too empty to extrapolate, it borrows rates from your last solid workout.
-struct EditWorkoutSheet: View {
-    let record: WorkoutRecord
-    @ObservedObject var store: WorkoutStore
-    @Environment(\.dismiss) private var dismiss
+/// Text buffers let the user clear a field while typing without losing its stored value.
+/// An unrelated correction must preserve fractional seconds and the original precision.
+private struct CardioFields: Equatable {
+    let id: UUID
+    var date: Date
+    var type: String
+    var minutes: String
+    var seconds: String
+    var distance: String
+    var calories: String
+    var average: String
+    var peak: String
 
-    @State private var date: Date
-    @State private var minutes: Int
-    @State private var distance: String
-    @State private var calories: String
-    @State private var avgBpm: String
-    @State private var peakBpm: String
-    @State private var type: String
-    @State private var timeInZone: [Double]
-    @State private var actualMinutes: Int
-    @State private var fillNote = ""
-
-    init(record: WorkoutRecord, store: WorkoutStore) {
-        self.record = record
-        self.store = store
-        _date = State(initialValue: record.date)
-        _minutes = State(initialValue: max(1, Int((record.duration / 60).rounded())))
-        _distance = State(initialValue: String(format: "%.2f", record.distanceMiles))
-        _calories = State(initialValue: "\(Int(record.calories))")
-        _avgBpm = State(initialValue: "\(record.avgBpm)")
-        _peakBpm = State(initialValue: "\(record.peakBpm)")
-        _type = State(initialValue: record.exerciseType ?? ExerciseType.treadmill.rawValue)
-        _timeInZone = State(initialValue: record.timeInZone)
-        _actualMinutes = State(initialValue: max(1, Int((record.duration / 60).rounded())))
+    init(_ record: WorkoutRecord) {
+        id = record.id
+        date = record.date
+        type = record.exerciseType ?? ExerciseType.treadmill.rawValue
+        minutes = String(Int(record.duration) / 60)
+        seconds = String(format: "%02d", Int(record.duration) % 60)
+        distance = String(format: "%.2f", record.distanceMiles)
+        calories = String(Int(record.calories))
+        average = String(record.avgBpm)
+        peak = String(record.peakBpm)
     }
 
-    var body: some View {
-        NavigationView {
-            Form {
-                Section("Workout") {
-                    DatePicker("Date & time", selection: $date)
-                    Picker("Exercise", selection: $type) {
-                        ForEach(ExerciseType.allCases) { t in Text(t.rawValue).tag(t.rawValue) }
-                    }
-                    Stepper("Duration: \(minutes) min", value: $minutes, in: 1...600)
-                    field("Distance (mi)", $distance)
-                    field("Calories (kcal)", $calories)
-                    field("Avg HR (bpm)", $avgBpm)
-                    field("Peak HR (bpm)", $peakBpm)
-                }
-                Section {
-                    Stepper("Real duration: \(actualMinutes) min", value: $actualMinutes, in: 1...600)
-                    Button {
-                        completePartial()
-                    } label: {
-                        Label("Complete partial workout", systemImage: "wand.and.stars")
-                    }
-                    if !fillNote.isEmpty {
-                        Text(fillNote).font(.caption).foregroundColor(.secondary)
-                    }
-                } header: {
-                    Text("Forgot to start it on time?")
-                } footer: {
-                    Text("Set how long the workout really was, then tap Complete. Distance, calories and time-in-zone are scaled up from what was recorded — or, if this session is nearly empty, filled in from your most recent full workout's rates. Review the numbers above, then Save.")
-                }
-            }
-            .navigationTitle("Edit workout")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) { Button("Save") { save(); dismiss() } }
-            }
+    var duration: Double? {
+        guard let m = Int(minutes), (0...10080).contains(m),
+              let s = Int(seconds), (0...59).contains(s), m + s > 0 else { return nil }
+        return Double(m * 60 + s)
+    }
+
+    private func number(_ field: String) -> Double? {
+        guard let value = Double(field.replacingOccurrences(of: ",", with: ".")),
+              value.isFinite, (0...10_000_000).contains(value) else { return nil }
+        return value
+    }
+    var miles: Double? { number(distance) }
+    var kcal: Double? { number(calories) }
+    var issue: String? {
+        guard duration != nil else { return "Enter a duration above zero with 0–59 seconds." }
+        guard miles != nil, kcal != nil else { return "Enter distance and calories. Use 0 if unknown." }
+        guard let avg = Int(average), let high = Int(peak),
+              (0...999).contains(avg), (0...999).contains(high), high == 0 || high >= avg else {
+            return "Enter whole heart rates with peak at least average. Use 0 if unknown."
         }
+        return nil
+    }
+}
+
+private struct CardioDraft {
+    let original: CardioFields
+    var values: CardioFields
+    var fillNote = ""
+    var filledZones: [Double]?
+    var filledDuration: Double?
+
+    init(_ record: WorkoutRecord) {
+        let initial = CardioFields(record)
+        original = initial
+        values = initial
     }
 
-    private func field(_ label: String, _ text: Binding<String>) -> some View {
-        HStack {
-            Text(label)
-            Spacer()
-            TextField("0", text: text)
-                .keyboardType(.decimalPad)
-                .multilineTextAlignment(.trailing)
-                .frame(width: 90)
-        }
+    var timeChanged: Bool {
+        values.minutes != original.minutes || values.seconds != original.seconds
     }
 
-    private func completePartial() {
-        let targetSec = Double(actualMinutes * 60)
-        let recordedSec = Double(minutes * 60)
-        let kcalNow = Double(calories) ?? 0
-
-        if recordedSec >= 300 && kcalNow > 0 {
-            // Enough real data — scale this workout's own per-minute rates.
-            let f = targetSec / recordedSec
-            distance = String(format: "%.2f", (Double(distance) ?? 0) * f)
-            calories = "\(Int(kcalNow * f))"
-            timeInZone = timeInZone.map { $0 * f }
-            minutes = actualMinutes
-            fillNote = "Scaled this session's own pace ×\(String(format: "%.2f", f)) to \(actualMinutes) min."
-        } else if let ref = store.records.first(where: { $0.id != record.id && $0.duration >= 600 }) {
-            // Too little data — borrow per-minute rates from the last solid workout.
-            let mi = ref.distanceMiles / ref.duration * targetSec
-            let kc = ref.calories / ref.duration * targetSec
-            distance = String(format: "%.2f", mi)
-            calories = "\(Int(kc))"
-            if (Int(avgBpm) ?? 0) == 0 { avgBpm = "\(ref.avgBpm)" }
-            if (Int(peakBpm) ?? 0) == 0 { peakBpm = "\(ref.peakBpm)" }
-            let refTotal = max(1, ref.timeInZone.reduce(0, +))
-            timeInZone = ref.timeInZone.map { $0 / refTotal * targetSec }
-            minutes = actualMinutes
-            fillNote = "Filled from your \(ref.date.formatted(date: .abbreviated, time: .omitted)) workout's per-minute rates."
+    mutating func completePartial(_ record: WorkoutRecord, using history: [WorkoutRecord]) {
+        guard let target = values.duration, target > record.duration else { return }
+        let source: WorkoutRecord
+        if record.duration >= 300 && record.calories > 0 {
+            source = record
+            fillNote = "Estimated from this workout. Review the scaled values before saving."
+        } else if let ref = history.first(where: { $0.id != record.id && $0.duration >= 600 }) {
+            source = ref
+            if Int(values.average) == 0 { values.average = String(ref.avgBpm) }
+            if Int(values.peak) == 0 { values.peak = String(ref.peakBpm) }
+            fillNote = "Estimated using the workout on \(ref.date.formatted(date: .abbreviated, time: .omitted))."
         } else {
-            fillNote = "Not enough data here or in history to fill from — enter the numbers by hand."
+            fillNote = "No full session available. Enter the values by hand."
+            return
         }
+        // Always start from the original rates. Tapping Estimate twice cannot double the workout.
+        let factor = target / source.duration
+        values.distance = String(format: "%.2f", source.distanceMiles * factor)
+        values.calories = String(format: "%.0f", source.calories * factor)
+        filledZones = source.timeInZone.map { $0 * factor }
+        filledDuration = target
     }
 
-    private func save() {
+    func corrected(_ record: WorkoutRecord) -> WorkoutRecord? {
+        guard original == CardioFields(record), values.issue == nil,
+              let duration = values.duration, let distance = values.miles, let calories = values.kcal,
+              let avg = Int(values.average), let peak = Int(values.peak),
+              filledDuration == nil || filledDuration == duration else { return nil }
         var r = record
-        r.date = date
-        r.duration = TimeInterval(minutes * 60)
-        r.distanceMiles = Double(distance) ?? 0
-        r.calories = Double(calories) ?? 0
-        // Keep the derived estimates in step with any hand edits to calories or duration.
+        r.date = values.date
+        if values.type != original.type { r.exerciseType = values.type }
+        if timeChanged { r.duration = duration }
+        if values.distance != original.distance { r.distanceMiles = distance }
+        if values.calories != original.calories { r.calories = calories }
+        r.avgBpm = avg
+        r.peakBpm = peak
         let kcalScale = record.calories > 0 ? r.calories / record.calories : 1
         let timeScale = record.duration > 0 ? r.duration / record.duration : 1
         r.activeCalories = record.activeCalories.map { $0 * kcalScale }
         r.treadmillCalories = record.treadmillCalories.map { $0 * timeScale }
         r.treadmillActiveCalories = record.treadmillActiveCalories.map { $0 * timeScale }
-        r.hrTrackedSeconds = record.hrTrackedSeconds.map { $0 * timeScale }
-        r.hrInterpolatedSeconds = record.hrInterpolatedSeconds.map { $0 * timeScale }
-        r.avgBpm = Int(Double(avgBpm) ?? 0)
-        r.peakBpm = Int(Double(peakBpm) ?? 0)
-        r.timeInZone = timeInZone
-        r.exerciseType = type
-        store.update(r)
+        // Preserve measured time when extending a session by hand. Only Estimate fills gaps.
+        let coverageScale = filledZones == nil ? min(1, timeScale) : timeScale
+        r.hrTrackedSeconds = record.hrTrackedSeconds.map { $0 * coverageScale }
+        r.hrInterpolatedSeconds = record.hrInterpolatedSeconds.map { $0 * coverageScale }
+        r.timeInZone = filledZones ?? record.timeInZone.map { $0 * coverageScale }
+        return r
     }
 }
 
 struct ProgressTabView: View {
     @ObservedObject var store: WorkoutStore
     @State private var showAdd = false
-    @State private var editRecord: WorkoutRecord?
+    @State private var drafts: [UUID: CardioDraft] = [:]
 
     var body: some View {
         ZStack {
@@ -1314,13 +1295,12 @@ struct ProgressTabView: View {
                             .font(.caption).foregroundColor(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
                     } else {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("Recent workouts").font(.headline)
-                            Text("Tap a workout to edit it. Swipe right to delete.")
-                                .font(.caption2).foregroundColor(.secondary)
-                            ForEach(store.records.prefix(20)) { r in
-                                RecentWorkoutRow(record: r) { store.delete(r) }
-                                    .onTapGesture { editRecord = r }
+                        LazyVStack(alignment: .leading, spacing: 12) {
+                            Text("Saved cardio").font(.headline)
+                            Text("Tap a value and save the row. Increase the duration to estimate a missed start.")
+                                .font(.subheadline).foregroundColor(ZA.muted)
+                            ForEach(store.records) { record in
+                                SavedCardioRow(record: record, store: store, drafts: $drafts)
                             }
                         }
                     }
@@ -1329,7 +1309,7 @@ struct ProgressTabView: View {
             }
         }
         .sheet(isPresented: $showAdd) { ManualWorkoutSheet(store: store) }
-        .sheet(item: $editRecord) { r in EditWorkoutSheet(record: r, store: store) }
+        .scrollDismissesKeyboard(.interactively)
     }
 
     private func totalsCard(title: String, t: ProgressTotals) -> some View {
@@ -1430,80 +1410,122 @@ struct TrendChart: View {
     }
 }
 
-/// A recent-workout row with a custom swipe-right-to-delete gesture:
-/// swipe right to reveal Delete (tap it), or keep swiping to confirm.
-struct RecentWorkoutRow: View {
+/// Drafts live in Progress, keyed by record ID, so scrolling and reordering keep changes on
+/// the right row. Save updates the existing WorkoutRecord and the existing export pipeline.
+private struct SavedCardioRow: View {
     let record: WorkoutRecord
-    let onDelete: () -> Void
+    @ObservedObject var store: WorkoutStore
+    @Binding var drafts: [UUID: CardioDraft]
+    @State private var confirmDelete = false
+    @Environment(\.dynamicTypeSize) private var size
+    @FocusState private var focus: String?
 
-    @State private var offset: CGFloat = 0
-    @State private var base: CGFloat = 0
-    private let revealWidth: CGFloat = 96
+    private var current: CardioDraft { drafts[record.id] ?? CardioDraft(record) }
+    private var issue: String? {
+        if current.original != CardioFields(record) { return "This record changed. Cancel to load the latest values." }
+        if let scaled = current.filledDuration, scaled != current.values.duration {
+            return "Duration changed. Estimate again or cancel to start over."
+        }
+        return current.values.issue
+    }
+
+    private func binding<T>(_ key: WritableKeyPath<CardioFields, T>) -> Binding<T> {
+        Binding(get: { current.values[keyPath: key] }, set: { value in
+            var draft = current
+            draft.values[keyPath: key] = value
+            drafts[record.id] = draft.values == draft.original && draft.filledZones == nil ? nil : draft
+        })
+    }
 
     var body: some View {
-        ZStack(alignment: .leading) {
-            Button { confirmDelete() } label: {
-                Label("Delete", systemImage: "trash")
-                    .font(.callout.bold())
-                    .foregroundColor(.white)
-                    .frame(width: revealWidth)
-                    .frame(maxHeight: .infinity)
-                    .background(Color.red)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Picker("Activity", selection: binding(\.type)) {
+                    ForEach(ExerciseType.allCases) { t in Text(t.rawValue).tag(t.rawValue) }
+                    if let type = record.exerciseType, ExerciseType(rawValue: type) == nil {
+                        Text(type).tag(type)
+                    }
+                }.pickerStyle(.menu).labelsHidden().tint(ZA.lime)
+                Spacer()
+                Button(role: .destructive) { confirmDelete = true } label: {
+                    Image(systemName: "trash").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Delete this cardio session")
+                .confirmationDialog("Delete this cardio session?", isPresented: $confirmDelete, titleVisibility: .visible) {
+                    Button("Delete workout", role: .destructive) {
+                        drafts[record.id] = nil
+                        store.delete(record)
+                    }
+                }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-            .opacity(offset > 4 ? 1 : 0)
-
-            content
-                .background(RoundedRectangle(cornerRadius: 10).fill(Color(white: 0.11)))
-                .offset(x: offset)
-                .gesture(
-                    DragGesture(minimumDistance: 14)
-                        .onChanged { v in
-                            offset = min(max(0, base + v.translation.width), 230)
-                        }
-                        .onEnded { v in
-                            let x = base + v.translation.width
-                            if x > 190 {
-                                confirmDelete()
-                            } else if x > 55 {
-                                base = revealWidth
-                                withAnimation(.spring(response: 0.3)) { offset = revealWidth }
-                            } else {
-                                base = 0
-                                withAnimation(.spring(response: 0.3)) { offset = 0 }
-                            }
-                        }
-                )
+            DatePicker("Date and time", selection: binding(\.date))
+                .datePickerStyle(.compact).labelsHidden()
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: size.isAccessibilitySize ? 170 : 86), spacing: 10)],
+                      alignment: .leading, spacing: 10) {
+                field("Minutes", \.minutes)
+                field("Seconds", \.seconds)
+                field("Miles", \.distance, decimal: true)
+                field("Calories", \.calories, decimal: true)
+                field("Avg bpm", \.average)
+                field("Peak bpm", \.peak)
+            }
+            if drafts[record.id] != nil {
+                actions
+            } else {
+                if let active = record.activeCalories {
+                    Text("~\(Int(active)) active kcal").font(.caption).foregroundColor(ZA.muted)
+                }
+                if let treadmill = record.treadmillCalories {
+                    Text("~\(Int(treadmill)) kcal by speed and grade").font(.caption).foregroundColor(ZA.muted)
+                }
+            }
         }
+        .studioTile()
     }
 
-    private var content: some View {
+    @ViewBuilder private var actions: some View {
+        if let seconds = current.values.duration, seconds > record.duration, current.timeChanged {
+            Button {
+                focus = nil
+                var draft = current
+                draft.completePartial(record, using: store.records)
+                drafts[record.id] = draft
+            } label: {
+                Label("Estimate missing distance, calories and zone time", systemImage: "wand.and.stars")
+                    .font(.subheadline).multilineTextAlignment(.leading)
+            }
+            if !current.fillNote.isEmpty {
+                Text(current.fillNote).font(.footnote).foregroundColor(ZA.muted)
+            }
+        }
+        if let issue {
+            Text(issue).foregroundColor(ZA.orange).font(.footnote)
+        }
         HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(record.date, format: .dateTime.weekday().month().day().hour().minute())
-                    .font(.callout.bold())
-                Text("\(WorkoutViewModel.clock(record.duration)) · \(String(format: "%.2f mi", record.distanceMiles)) · avg \(record.avgBpm) bpm")
-                    .font(.caption).foregroundColor(.secondary)
+            Button("Cancel") { focus = nil; drafts[record.id] = nil }
+                .foregroundColor(ZA.muted).frame(minWidth: 76, minHeight: 44)
+            Button("Save") {
+                guard let corrected = current.corrected(record) else { return }
+                focus = nil
+                drafts[record.id] = nil
+                store.update(corrected)
             }
-            Spacer()
-            VStack(alignment: .trailing, spacing: 2) {
-                Text("~\(Int(record.calories)) kcal est.").font(.caption.bold())
-                if let a = record.activeCalories {
-                    Text("~\(Int(a)) active").font(.caption2).foregroundColor(.secondary)
-                }
-                if let t = record.treadmillCalories {
-                    Text("~\(Int(t)) by speed & grade").font(.caption2).foregroundColor(.secondary)
-                }
-            }
+            .buttonStyle(StudioCTA())
+            .disabled(issue != nil)
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
     }
 
-    private func confirmDelete() {
-        withAnimation(.easeIn(duration: 0.2)) { offset = 420 }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { onDelete() }
+    private func field(_ label: String, _ key: WritableKeyPath<CardioFields, String>,
+                       decimal: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label).font(.caption.bold()).foregroundColor(ZA.muted)
+            TextField("0", text: binding(key))
+                .keyboardType(decimal ? .decimalPad : .numberPad).focused($focus, equals: label)
+                .textFieldStyle(.plain).monospacedDigit()
+                .frame(maxWidth: .infinity, minHeight: 44).padding(.horizontal, 8)
+                .background(ZA.raised, in: RoundedRectangle(cornerRadius: 10))
+                .accessibilityLabel(label)
+        }
     }
 }
 

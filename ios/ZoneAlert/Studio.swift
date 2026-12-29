@@ -125,11 +125,10 @@ struct RoutineSettings: View {
 // A compact training log alongside the existing cardio and energy history.
 struct LiftHistory: View {
     @EnvironmentObject private var studio: Studio
-    @State private var expanded = false
-    @State private var editing: LogDate?
+    @State private var limit = 3
 
     var body: some View {
-        let log = studio.book.days.filter { !$0.sets.isEmpty }.sorted { $0.date > $1.date }
+        let log = studio.book.days.filter { !$0.sets.isEmpty || !($0.drafts ?? [:]).isEmpty }.sorted { $0.date > $1.date }
         let monday = GymBook.monday(studio.now)
         let week = log.filter { $0.date >= monday && $0.date < Calendar.current.date(byAdding: .day, value: 7, to: monday)! }
         VStack(alignment: .leading, spacing: 12) {
@@ -144,33 +143,19 @@ struct LiftHistory: View {
             if log.isEmpty {
                 Text("Log a set in Today to start your strength history.").font(.subheadline).foregroundColor(ZA.muted)
             } else {
-                DisclosureGroup("Training log", isExpanded: $expanded) {
-                    ForEach(log, id: \.date) { day in
-                        VStack(alignment: .leading, spacing: 8) {
-                            Divider()
-                            Button { editing = LogDate(id: day.date) } label: {
-                                HStack {
-                                    Text(day.title + " · " + day.date.formatted(date: .abbreviated, time: .omitted)).bold()
-                                    Spacer()
-                                    Label("Edit", systemImage: "pencil").font(.subheadline.bold()).foregroundColor(ZA.lime)
-                                }.frame(minHeight: 44).contentShape(Rectangle())
-                            }.buttonStyle(.plain)
-                            ForEach(day.moves.filter { day.count($0) > 0 }) { move in
-                                VStack(alignment: .leading) {
-                                    Text(move.name).foregroundColor(ZA.muted)
-                                    Text(day.sets.filter { $0.move == move.id }.map { $0.description(for: move) }.joined(separator: "   /   "))
-                                }
-                            }
-                        }.font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
+                ForEach(Array(log.prefix(limit)), id: \.date) { day in
+                    Divider()
+                    Text(day.title + " · " + day.date.formatted(date: .abbreviated, time: .omitted)).font(.headline)
+                    ForEach(day.moves.filter { day.protectedCount($0) > 0 }) { move in
+                        Text(move.name).foregroundColor(ZA.muted).font(.subheadline.bold())
+                        LiveSetList(date: day.date, move: move, completedOnly: true)
                     }
                 }
+                if log.count > limit { Button("Show earlier workouts") { limit += 5 } }
             }
         }.studioTile()
-        .sheet(item: $editing) { item in SetLedger(date: item.id) }
     }
 }
-
-struct LogDate: Identifiable { let id: Date }
 
 extension GymSet {
     func description(for exercise: GymMove) -> String {

@@ -95,25 +95,126 @@ extension GymDay {
         return "\(count) \(move.unit)"
     }
     func goal(_ move: GymMove) -> Int { prescription(move)?.reps ?? move.reps.lowerBound }
-    func draft(_ move: GymMove, previous: GymSet?) -> GymDraft {
-        if let draft = drafts?[move.id] { return draft }
+    // Stable row positions let the user finish set 3 before set 1. The log stays
+    // chronological for undo, history and suggesting the last weight used.
+    private var slots: [Int] {
+        if let loggedSlots, loggedSlots.count == sets.count { return loggedSlots }
+        var counts: [String: Int] = [:]
+        return sets.map { entry in
+            let row = counts[entry.move, default: 0]
+            counts[entry.move] = row + 1
+            return row
+        }
+    }
+
+    private func includes(_ move: GymMove, _ slot: Int) -> Bool {
+        (0..<total(move)).contains(slot) && moves.contains(where: { $0.id == move.id })
+    }
+
+    private func logIndex(_ move: GymMove, slot: Int) -> Int? {
+        let positions = slots
+        return sets.indices.first { sets[$0].move == move.id && positions[$0] == slot }
+    }
+
+    func entry(_ move: GymMove, slot: Int) -> GymSet? {
+        guard let index = logIndex(move, slot: slot) else { return nil }
+        return sets[index]
+    }
+
+    func firstOpen(_ move: GymMove) -> Int? {
+        guard moves.contains(where: { $0.id == move.id }) else { return nil }
+        let positions = slots
+        let taken = Set(sets.indices.compactMap { sets[$0].move == move.id ? positions[$0] : nil })
+        return (0..<total(move)).first { !taken.contains($0) }
+    }
+
+    // The original key still denotes the first open row. A later row has its
+    // own key until it becomes the first open row.
+    private func draftKey(_ move: GymMove, _ slot: Int) -> String {
+        firstOpen(move) == slot ? move.id : "\(move.id)#\(slot)"
+    }
+
+    func hasDraft(_ move: GymMove, slot: Int) -> Bool {
+        drafts?[draftKey(move, slot)] != nil
+    }
+
+    func protectedCount(_ move: GymMove) -> Int {
+        for slot in (0..<total(move)).reversed() {
+            if entry(move, slot: slot) != nil || hasDraft(move, slot: slot) { return slot + 1 }
+        }
+        return 0
+    }
+
+    func rowDraft(_ move: GymMove, slot: Int, previous: GymSet?) -> GymDraft {
+        guard includes(move, slot) else { return GymDraft() }
+        if let saved = entry(move, slot: slot) {
+            return GymDraft(reps: saved.reps, load: GymDraft.format(saved.pounds))
+        }
+        if let draft = drafts?[draftKey(move, slot)] { return draft }
         let prior = sets.last { $0.move == move.id }
         let initial = prescription(move)?.pounds ?? (focus == .light ? nil : previous?.pounds)
-        let load = prior == nil ? initial : prior?.pounds
-        return GymDraft(reps: 0, load: GymDraft.format(load))
+        return GymDraft(reps: 0, load: GymDraft.format(prior == nil ? initial : prior?.pounds))
+    }
+
+    func draft(_ move: GymMove, previous: GymSet?) -> GymDraft {
+        guard let slot = firstOpen(move) else { return GymDraft() }
+        return rowDraft(move, slot: slot, previous: previous)
     }
 
     mutating func editDraft(_ value: GymDraft, for move: GymMove) {
-        guard warm, pending.contains(where: { $0.id == move.id }) else { return }
+        guard warm, let slot = firstOpen(move) else { return }
+        changeRow(value, move: move, slot: slot)
+    }
+
+    mutating func changeRow(_ value: GymDraft, move: GymMove, slot: Int) {
+        guard includes(move, slot) else { return }
+        if let index = logIndex(move, slot: slot) {
+            if let replacement = value.entry(for: move) { revise(index, with: replacement) }
+            return
+        }
+        let key = draftKey(move, slot)
         if drafts == nil { drafts = [:] }
-        drafts?[move.id] = value
+        drafts?[key] = value
+    }
+
+    mutating func clearRow(_ move: GymMove, slot: Int) {
+        guard includes(move, slot), entry(move, slot: slot) == nil else { return }
+        let key = draftKey(move, slot)
+        drafts?[key] = nil
+    }
+
+    mutating func logRow(_ entry: GymSet, move: GymMove, slot: Int) {
+        guard includes(move, slot), entry.move == move.id, logIndex(move, slot: slot) == nil,
+              (1...99).contains(entry.reps), GymDraft.validWeight(entry.pounds) else { return }
+        let wasFirst = firstOpen(move) == slot
+        clearRow(move, slot: slot)
+        loggedSlots = slots + [slot]
+        sets.append(entry)
+        if wasFirst, let next = firstOpen(move) {
+            let promoted = drafts?.removeValue(forKey: "\(move.id)#\(next)")
+            drafts?[move.id] = promoted
+        }
+    }
+
+    mutating func toggleRow(_ move: GymMove, slot: Int, previous: GymSet?) {
+        guard includes(move, slot) else { return }
+        var draft = rowDraft(move, slot: slot, previous: previous)
+        if let index = logIndex(move, slot: slot) {
+            removeSet(index)
+            changeRow(draft, move: move, slot: slot)
+        } else {
+            if draft.reps == 0 { draft.mark(goal(move)) }
+            guard let entry = draft.entry(for: move) else { return }
+            warm = true
+            logRow(entry, move: move, slot: slot)
+        }
     }
 
     mutating func apply(_ next: GymPlan) -> Bool {
         guard next.valid else { return false }
         // Moving or renaming a workout must not orphan a single set or partial rep.
         for move in moves {
-            let needed = count(move) + (drafts?[move.id] == nil ? 0 : 1)
+            let needed = protectedCount(move)
             if needed > 0 && (next.exercises.first { $0.id == move.id }?.sets ?? 0) < needed {
                 return false
             }
@@ -131,8 +232,17 @@ extension GymDay {
     }
 
     @discardableResult mutating func removeSet(_ index: Int) -> Bool {
-        guard sets.indices.contains(index) else { return false }
+        guard sets.indices.contains(index),
+              let move = moves.first(where: { $0.id == sets[index].move }) else { return false }
+        let oldFirst = firstOpen(move)
+        var positions = slots
+        positions.remove(at: index)
         sets.remove(at: index)
+        loggedSlots = positions
+        if let oldFirst, firstOpen(move) != oldFirst {
+            let displaced = drafts?.removeValue(forKey: move.id)
+            drafts?["\(move.id)#\(oldFirst)"] = displaced
+        }
         return true
     }
 }

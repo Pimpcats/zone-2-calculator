@@ -1,288 +1,211 @@
 import SwiftUI
 
-/// Stage the entire workout until Save. Set history and unfinished reps stay in GymDay.
-struct WorkoutEditor: View {
-    let day: GymDay
+/// The plan and the log share a surface. The small steppers update the prescription
+/// while the rows below them hold actual sets.
+struct LiftTargets: View {
+    let date: Date
+    let move: GymMove
     @EnvironmentObject private var studio: Studio
-    @Environment(\.dismiss) private var dismiss
-    @State private var plan: GymPlan
-    @State private var expanded: String?
-    @State private var weights: [String: String] = [:]
-    @State private var scope = Scope.dateOnly
-    @State private var preset: GymFocus?
-    @State private var customName = ""
-    @State private var adding = false
-    @State private var conflict = false
-
-    private enum Scope: Hashable { case dateOnly, weekly, stop }
-
-    init(day: GymDay) {
-        self.day = day
-        _plan = State(initialValue: day.plan)
-    }
-
-    private var hasProgress: Bool { !day.sets.isEmpty || !(day.drafts ?? [:]).isEmpty }
-    private var weekday: String { day.date.formatted(.dateTime.weekday(.wide)) }
-    private var repeating: Bool { studio.book.repeats(on: day.date) }
-    private var newName: String { customName.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var canAdd: Bool {
-        !newName.isEmpty && !plan.exercises.contains { $0.move.name.localizedCaseInsensitiveCompare(newName) == .orderedSame }
-    }
+    private var day: GymDay { studio.book.day(date) }
+    @FocusState private var typing: Bool
+    @State private var input = ""
+    private var mass: String { GymDraft.format(day.prescription(move)?.pounds) }
+    private var unit: String { move.id == "plank" ? "Seconds" : (move.id == "bug" ? "Per side" : "Reps") }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                details
-                exercises
-                cardio
-                schedule
-            }
-            .scrollContentBackground(.hidden)
-            .background(ZA.ink)
-            .scrollDismissesKeyboard(.interactively)
-            .tint(ZA.lime)
-            .navigationTitle("Edit workout")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+        VStack(spacing: 6) {
+            HStack(spacing: 8) {
+                adjuster("Sets", text: "\(day.total(move))", minus: day.total(move) > max(1, day.protectedCount(move)),
+                         plus: day.total(move) < 20) { delta in
+                    update { $0.sets += delta }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save", action: save).disabled(badWeight)
+                adjuster(unit, text: day.target(move).components(separatedBy: " ").first ?? "",
+                         minus: day.goal(move) > 1, plus: day.goal(move) < 99) { delta in
+                    let count = day.goal(move) + delta
+                    update { $0.reps = count }
                 }
             }
-            .interactiveDismissDisabled(plan != day.plan || scope != .dateOnly || !weights.isEmpty)
-            .alert("New exercise", isPresented: $adding) {
-                TextField("Exercise name", text: $customName).textInputAutocapitalization(.sentences)
-                Button("Cancel", role: .cancel) {}
-                Button("Add") {
-                    add(LiftTarget(id: "custom." + UUID().uuidString, name: newName))
-                }.disabled(!canAdd || newName.count > 60)
-            } message: {
-                Text("Choose a unique name up to 60 characters.")
-            }
-            .alert("Replace this workout?", isPresented: Binding(
-                get: { preset != nil }, set: { if !$0 { preset = nil } }
-            ), presenting: preset) { choice in
-                Button("Replace", role: .destructive) {
-                    expanded = nil
-                    weights.removeAll()
-                    plan = GymPlan.standard(choice, week: day.week)
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: { choice in
-                Text("Start over with the \(choice.rawValue) plan for week \(day.week). This clears the current exercise list and targets.")
-            }
-            .alert("Couldn’t save the workout", isPresented: $conflict) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text("Check your targets or reopen the editor to see the latest logged sets. Your previous workout is still saved.")
-            }
-        }
-    }
-
-    private var details: some View {
-        Section {
-            TextField(plan.focus.rawValue, text: Binding(
-                get: { plan.title }, set: { plan.title = String($0.prefix(60)) }
-            )).font(.headline).accessibilityLabel("Workout name")
-            if !hasProgress {
-                Menu {
-                    Button("Restore \(weekday) default") {
-                        preset = GymFocus.schedule[GymBook.weekday(day.date)]
+            HStack {
+                Text("Target weight").foregroundColor(ZA.muted)
+                Spacer()
+                TextField("Optional", text: Binding(
+                    get: { typing ? input : mass },
+                    set: { text in
+                        input = text
+                        let draft = GymDraft(load: text)
+                        if draft.validLoad { update { $0.pounds = draft.pounds } }
                     }
-                    Divider()
-                    ForEach(GymFocus.allCases, id: \.self) { focus in
-                        Button(focus.rawValue) { preset = focus }
-                    }
-                } label: {
-                    Label("Presets & reset", systemImage: "square.stack")
-                }
+                )).keyboardType(.decimalPad).multilineTextAlignment(.trailing)
+                    .focused($typing).onChange(of: typing) { editing in if editing { input = mass } }
+                    .frame(width: 76, height: 35).padding(.horizontal, 8)
+                    .background(ZA.ink.opacity(0.7), in: RoundedRectangle(cornerRadius: 9))
+                    .accessibilityLabel("Target pounds for \(move.name)")
+                Text("lb")
+                if typing { Button("Done") { typing = false }.disabled(!GymDraft(load: input).validLoad) }
+            }.font(.subheadline)
+            if typing && !GymDraft(load: input).validLoad {
+                Text("Enter a positive weight below 10,000 lb or leave blank.").font(.caption).foregroundColor(ZA.orange)
             }
-        } header: {
-            Text(day.date, format: .dateTime.weekday(.wide).month(.abbreviated).day())
-        } footer: {
-            if hasProgress { Text("Your logged sets and unfinished reps stay with this date.") }
-        }.listRowBackground(ZA.panel)
-    }
-
-    private var exercises: some View {
-        Section {
-            ForEach(plan.exercises) { item in
-                let locked = day.count(item.move) + (day.drafts?[item.id] == nil ? 0 : 1)
-                DisclosureGroup(isExpanded: Binding(
-                    get: { expanded == item.id }, set: { expanded = $0 ? item.id : nil }
-                )) {
-                    targets(item, locked: locked)
-                } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(item.move.name).font(.headline).foregroundColor(.white)
-                        if invalid(item) {
-                            Text("Check weight").foregroundColor(ZA.orange).font(.subheadline)
-                        } else {
-                            Text(summary(item)).foregroundColor(ZA.muted).font(.subheadline)
-                        }
-                    }.padding(.vertical, 4)
-                }
-            }
-            Menu {
-                Button { customName = ""; adding = true } label: {
-                    Label("Custom exercise", systemImage: "square.and.pencil")
-                }
-                Divider()
-                ForEach(GymMove.library) { move in
-                    Button(move.name) {
-                        add(LiftTarget(id: move.id, sets: move.sets(week: day.week, light: plan.focus == .light)))
-                    }.disabled(plan.exercises.contains { $0.id == move.id })
-                }
-            } label: { Label("Add exercise", systemImage: "plus.circle.fill") }
-        } header: { Text("Strength") } footer: {
-            if !plan.exercises.isEmpty { Text("Open an exercise to change its targets or move it in the list.") }
-        }.listRowBackground(ZA.panel)
-    }
-
-    @ViewBuilder private func targets(_ item: LiftTarget, locked: Int) -> some View {
-        Stepper("Sets · \(item.sets)", value: Binding(
-            get: { item.sets }, set: { value in change(item) { $0.sets = value } }
-        ), in: max(1, locked)...max(20, locked))
-        let suggested = item.move
-        Stepper(value: Binding(
-            get: { item.reps ?? suggested.reps.lowerBound },
-            set: { value in change(item) { $0.reps = value } }
-        ), in: 1...99) {
-            Text(item.reps.map { "\($0) \(item.move.unit)" } ?? suggested.target)
-        }
-        if item.reps != nil {
-            Button("Use suggested \(suggested.target)") { change(item) { $0.reps = nil } }
-                .font(.subheadline).buttonStyle(.borderless)
-        }
-        HStack {
-            Text("Target weight")
-            Spacer()
-            TextField("Optional", text: Binding(
-                get: { weightText(item) }, set: { weights[item.id] = $0 }
-            )).keyboardType(.decimalPad).multilineTextAlignment(.trailing)
-                .frame(maxWidth: 106).accessibilityLabel("Target weight in pounds")
-            Text("lb").foregroundColor(ZA.muted)
-        }
-        if invalid(item) {
-            Text("Enter a weight above 0 and below 10,000 lb or leave it blank.")
-                .font(.footnote).foregroundColor(ZA.orange)
-        }
-        HStack(spacing: 6) {
-            Button { shift(item, by: -1) } label: {
-                Image(systemName: "arrow.up").frame(width: 44, height: 44)
-            }.disabled(item.id == plan.exercises.first?.id).accessibilityLabel("Move earlier")
-            Button { shift(item, by: 1) } label: {
-                Image(systemName: "arrow.down").frame(width: 44, height: 44)
-            }.disabled(item.id == plan.exercises.last?.id).accessibilityLabel("Move later")
-            Spacer()
-            Button("Remove", role: .destructive) {
-                expanded = nil
-                weights[item.id] = nil
-                plan.exercises.removeAll { $0.id == item.id }
-            }.disabled(locked > 0)
-        }.buttonStyle(.borderless)
-        if locked > 0 {
-            Text("This exercise has saved progress. Keep at least \(locked) \(locked == 1 ? "set" : "sets").")
-                .font(.footnote).foregroundColor(ZA.muted)
         }
     }
 
-    private var cardio: some View {
-        Section("Cardio") {
-            Picker("Duration", selection: Binding(
-                get: { plan.cardioMinutes.map { $0 > 0 ? 1 : 0 } ?? -1 },
-                set: { n in plan.cardioMinutes = n < 0 ? nil : (n == 0 ? 0 : 10 + 5 * day.week) }
-            )) {
-                Text("Follow plan").tag(-1)
-                Text("Off").tag(0)
-                Text("Custom").tag(1)
-            }.pickerStyle(.segmented)
-            if let minutes = plan.cardioMinutes, minutes > 0 {
-                Stepper("\(minutes) minutes", value: Binding(
-                    get: { minutes }, set: { plan.cardioMinutes = $0 }
-                ), in: 5...300, step: 5)
-            }
-        }.listRowBackground(ZA.panel)
+    private func adjuster(_ label: String, text: String, minus: Bool, plus: Bool, change: @escaping (Int) -> Void) -> some View {
+        HStack(spacing: 1) {
+            Button { change(-1) } label: { Image(systemName: "minus").frame(width: 35, height: 44) }
+                .disabled(!minus).accessibilityLabel("Fewer \(label)")
+            VStack(spacing: 1) {
+                Text(label).font(.caption).foregroundColor(ZA.muted)
+                Text(text).font(.subheadline.bold().monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
+            }.frame(maxWidth: .infinity)
+            Button { change(1) } label: { Image(systemName: "plus").frame(width: 35, height: 44) }
+                .disabled(!plus).accessibilityLabel("More \(label)")
+        }.buttonStyle(.plain).font(.subheadline.bold())
+            .background(ZA.raised, in: RoundedRectangle(cornerRadius: 12))
     }
 
-    private var schedule: some View {
-        Section {
-            Picker("Apply changes", selection: $scope) {
-                Text("This date only").tag(Scope.dateOnly)
-                Text("Every \(weekday)").tag(Scope.weekly)
-                if repeating { Text("Stop repeating").tag(Scope.stop) }
-            }
-        } footer: {
-            switch scope {
-            case .dateOnly: Text("Other dates keep their workouts.")
-            case .weekly: Text("Repeat these targets each \(weekday) starting on this date. Logged sets stay on their original dates.")
-            case .stop: Text("Save this date and return future \(weekday) workouts to the regular plan.")
-            }
-        }.listRowBackground(ZA.panel)
-    }
-
-    private func weightText(_ item: LiftTarget) -> String {
-        weights[item.id] ?? GymDraft.format(item.pounds)
-    }
-    private func weight(_ item: LiftTarget) -> Double? {
-        guard let text = weights[item.id] else { return item.pounds }
-        return GymDraft(load: text).pounds
-    }
-    private func invalid(_ item: LiftTarget) -> Bool {
-        !GymDraft(load: weightText(item)).validLoad
-    }
-    private var badWeight: Bool { plan.exercises.contains { invalid($0) } }
-    private func summary(_ item: LiftTarget) -> String {
-        let target = item.reps.map { "\($0) \(item.move.unit)" } ?? item.move.target
-        let load = weight(item).map { " · \($0.formatted()) lb" } ?? ""
-        return "\(item.sets) × \(target)\(load)"
-    }
-
-    private func add(_ item: LiftTarget) {
-        guard !plan.exercises.contains(where: { $0.id == item.id }) else { return }
-        if plan.exercises.isEmpty && plan.focus == .rest && (plan.title.isEmpty || plan.title == plan.focus.rawValue) {
-            plan.title = "Strength"
+    private func update(_ change: (inout LiftTarget) -> Void) {
+        studio.update(date) { current in
+            var plan = current.plan
+            guard let index = plan.exercises.firstIndex(where: { $0.id == move.id }) else { return }
+            change(&plan.exercises[index])
+            _ = current.apply(plan)
         }
-        plan.exercises.append(item)
-        expanded = item.id
-    }
-    private func change(_ item: LiftTarget, edit: (inout LiftTarget) -> Void) {
-        guard let index = plan.exercises.firstIndex(where: { $0.id == item.id }) else { return }
-        edit(&plan.exercises[index])
-    }
-    private func shift(_ item: LiftTarget, by delta: Int) {
-        guard let index = plan.exercises.firstIndex(where: { $0.id == item.id }),
-              plan.exercises.indices.contains(index + delta) else { return }
-        withAnimation { plan.exercises.swapAt(index, index + delta) }
-    }
-    private func save() {
-        guard !badWeight else { return }
-        var edited = plan
-        edited.title = plan.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        for (index, item) in plan.exercises.enumerated() { edited.exercises[index].pounds = weight(item) }
-        if studio.setPlan(edited, date: day.date, repeatWeekly: scope == .weekly, stopRepeating: scope == .stop) {
-            dismiss()
-        } else { conflict = true }
     }
 }
 
-/// Reach future plans and older sessions outside the seven-day strip.
-struct CalendarWorkoutPicker: View {
+struct ExerciseCard: View {
+    let day: GymDay
+    let move: GymMove
     @EnvironmentObject private var studio: Studio
-    @State private var date = Date()
-    @State private var editing = false
-    @State private var logging = false
+    private var locked: Bool { day.protectedCount(move) > 0 }
+    private var previous: GymSet? { studio.book.latest(move, before: day.date) }
+
     var body: some View {
-        Section("Choose any date") {
-            DatePicker("Date", selection: $date, displayedComponents: .date)
-            Button("Edit workout") { editing = true }
-                .sheet(isPresented: $editing) { WorkoutEditor(day: studio.book.day(date)) }
-            if Calendar.current.startOfDay(for: date) <= Calendar.current.startOfDay(for: Date()) {
-                Button("Set log") { logging = true }
-                    .sheet(isPresented: $logging) { SetLedger(date: date) }
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 4) {
+                Text(move.name).font(.headline)
+                Spacer()
+                if !move.isCustom {
+                    NavigationLink {
+                        MoveGuide(move: move, day: day)
+                    } label: {
+                        Image(systemName: "info.circle").frame(width: 32, height: 38)
+                    }.accessibilityLabel("View form for \(move.name)")
+                }
+                Button { shift(-1) } label: { Image(systemName: "arrow.up").frame(width: 32, height: 38) }
+                    .disabled(day.moves.first?.id == move.id).accessibilityLabel("Move \(move.name) up")
+                Button { shift(1) } label: { Image(systemName: "arrow.down").frame(width: 32, height: 38) }
+                    .disabled(day.moves.last?.id == move.id).accessibilityLabel("Move \(move.name) down")
+                if !locked {
+                    Button { remove() } label: { Image(systemName: "minus.circle").frame(width: 32, height: 38) }
+                        .foregroundColor(ZA.orange).accessibilityLabel("Remove \(move.name)")
+                }
+            }.buttonStyle(.plain)
+            LiftTargets(date: day.date, move: move)
+            if !Calendar.current.isDateInTomorrowOrLater(day.date) {
+                Divider()
+                LiveSetList(date: day.date, move: move)
             }
+            if let previous {
+                Text("Last time · " + previous.description(for: move)).font(.footnote).foregroundColor(ZA.muted)
+            }
+        }.studioTile()
+    }
+
+    private func shift(_ delta: Int) {
+        studio.update(day.date) { current in
+            var plan = current.plan
+            guard let i = plan.exercises.firstIndex(where: { $0.id == move.id }),
+                  plan.exercises.indices.contains(i + delta) else { return }
+            plan.exercises.swapAt(i, i + delta)
+            _ = current.apply(plan)
         }
     }
+
+    private func remove() {
+        studio.update(day.date) { current in
+            var plan = current.plan
+            plan.exercises.removeAll { $0.id == move.id }
+            _ = current.apply(plan)
+        }
+    }
+}
+
+struct ExerciseAdder: View {
+    let date: Date
+    @EnvironmentObject private var studio: Studio
+    @State private var name = ""
+    @FocusState private var entering: Bool
+    private var day: GymDay { studio.book.day(date) }
+    private var clean: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var duplicate: Bool { day.moves.contains { $0.name.localizedCaseInsensitiveCompare(clean) == .orderedSame } }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Menu {
+                ForEach(GymMove.library) { move in
+                    Button(move.name) {
+                        add(LiftTarget(id: move.id, sets: move.sets(week: day.week, light: day.focus == .light)))
+                    }.disabled(day.moves.contains { $0.id == move.id })
+                }
+            } label: {
+                Label("Add exercise", systemImage: "plus.circle.fill").font(.headline).frame(maxWidth: .infinity, minHeight: 44)
+            }
+            HStack {
+                TextField("Custom exercise name", text: $name).focused($entering).submitLabel(.done)
+                    .padding(12).background(ZA.ink, in: RoundedRectangle(cornerRadius: 12))
+                Button("Add") {
+                    add(LiftTarget(id: "custom." + UUID().uuidString, name: clean))
+                    name = ""
+                    entering = false
+                }.disabled(clean.isEmpty || duplicate || clean.count > 60).frame(minWidth: 44, minHeight: 44)
+            }
+            if duplicate || clean.count > 60 {
+                Text("Use a unique name of up to 60 characters.").font(.footnote).foregroundColor(ZA.orange)
+            }
+        }.studioTile()
+    }
+
+    private func add(_ item: LiftTarget) {
+        studio.update(date) { current in
+            var plan = current.plan
+            if plan.exercises.isEmpty && plan.title == GymFocus.rest.rawValue { plan.title = "Strength" }
+            plan.exercises.append(item)
+            _ = current.apply(plan)
+        }
+    }
+}
+
+struct RepeatWorkout: View {
+    let date: Date
+    @EnvironmentObject private var studio: Studio
+    private var day: GymDay { studio.book.day(date) }
+    private var template: GymPlan? { studio.book.recurringPlan(date) }
+    private var weekday: String { date.formatted(.dateTime.weekday(.wide)) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                if day.plan != template {
+                    Button(template == nil ? "Repeat every \(weekday)" : "Update every \(weekday)") {
+                        _ = studio.setPlan(day.plan, date: date, repeatWeekly: true, stopRepeating: false)
+                    }.frame(minHeight: 44)
+                } else {
+                    Label("Every \(weekday)", systemImage: "repeat").foregroundColor(ZA.muted)
+                }
+                Spacer()
+                if template != nil {
+                    Button("Stop repeating") {
+                        _ = studio.setPlan(day.plan, date: date, repeatWeekly: false, stopRepeating: true)
+                    }.frame(minHeight: 44).foregroundColor(ZA.orange)
+                }
+            }.font(.subheadline.bold())
+            Text("Edits save on this date. Repeat copies the targets to future weeks and keeps existing logs.")
+                .font(.footnote).foregroundColor(ZA.muted)
+        }
+    }
+}
+
+private extension Calendar {
+    func isDateInTomorrowOrLater(_ date: Date) -> Bool { startOfDay(for: date) > startOfDay(for: Date()) }
 }

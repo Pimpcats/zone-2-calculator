@@ -59,7 +59,6 @@ struct LiftSession: View {
     @State private var warmUntil: Date?
     @State private var startHold: Date?
     @State private var clock = Date()
-    @State private var showLedger = false
     @State private var priorIdle = false
 
     private var day: GymDay { studio.book.day(date) }
@@ -86,10 +85,7 @@ struct LiftSession: View {
                 Spacer()
                 Text(day.title).font(.headline).lineLimit(1)
                 Spacer()
-                Button("Set log") {
-                    startHold = nil
-                    showLedger = true
-                }.frame(minHeight: 44)
+                Button("Undo") { undo() }.disabled(day.sets.isEmpty).frame(minHeight: 44)
             }.padding(.horizontal, 19)
             ProgressView(value: Double(day.sets.count), total: Double(max(1, day.planned)))
                 .tint(day.focus.tint).padding(.horizontal, 19)
@@ -109,11 +105,6 @@ struct LiftSession: View {
         }
         .background(ZA.ink.ignoresSafeArea()).tint(ZA.lime)
         .interactiveDismissDisabled()
-        .sheet(isPresented: $showLedger, onDismiss: {
-            if day.warm { warmUntil = nil }
-            if day.finished { restUntil = nil }
-            if !day.pending.contains(where: { $0.id == choice }) { choice = nil }
-        }) { SetLedger(date: date) }
         .onAppear {
             priorIdle = UIApplication.shared.isIdleTimerDisabled
             UIApplication.shared.isIdleTimerDisabled = true
@@ -145,7 +136,7 @@ struct LiftSession: View {
 
     @ViewBuilder private func workout(_ move: GymMove) -> some View {
         HStack {
-            Text("Set \(day.count(move) + 1) of \(day.total(move))").studioCaption(day.focus.tint)
+            Text("Set \((day.firstOpen(move) ?? 0) + 1) of \(day.total(move))").studioCaption(day.focus.tint)
             Spacer()
             if day.pending.count > 1 {
                 Menu {
@@ -157,13 +148,9 @@ struct LiftSession: View {
             }
         }
         Text(move.name).font(.system(.title, design: .rounded).bold())
-        Text(day.target(move) + (day.prescription(move)?.pounds.map { " · Target \($0.formatted()) lb" } ?? ""))
-            .font(.title3.bold()).foregroundColor(day.focus.tint)
+        LiftTargets(date: date, move: move)
         if day.count(move) > 0 {
-            ForEach(Array(day.sets.filter { $0.move == move.id }.enumerated()), id: \.offset) { n, saved in
-                Label("Set \(n + 1) · " + saved.description(for: move), systemImage: "checkmark.circle.fill")
-                    .font(.subheadline.weight(.semibold)).foregroundColor(ZA.lime)
-            }
+            LiveSetList(date: date, move: move, completedOnly: true, skipCurrent: true)
         }
         MoveForm(move: move)
         if let previous = studio.book.latest(move, before: date) {
@@ -182,8 +169,7 @@ struct LiftSession: View {
             ForEach(day.moves) { move in
                 VStack(alignment: .leading, spacing: 5) {
                     Text(move.name).font(.headline)
-                    Text(day.sets.filter { $0.move == move.id }.map { $0.description(for: move) }.joined(separator: "   /   "))
-                        .foregroundColor(ZA.muted).font(.subheadline)
+                    LiveSetList(date: date, move: move)
                 }
             }
             if day.minutes(override: overrideMinutes) > 0 {
@@ -216,7 +202,6 @@ struct LiftSession: View {
                     Text(time(rest)).font(.title.bold()).monospacedDigit()
                     Spacer()
                     Button("+30s") { restUntil = restUntil?.addingTimeInterval(30) }.frame(minWidth: 48, minHeight: 44)
-                    Button("Undo") { undo() }.frame(minWidth: 44, minHeight: 44)
                     Button("Skip") { restUntil = nil }.frame(minWidth: 48, minHeight: 44)
                 }.studioTile()
             } else if let move = current {
@@ -251,13 +236,14 @@ struct LiftSession: View {
             }.frame(minHeight: 44)
         }
         RepCounter(move: move, goal: day.goal(move), draft: counter(move))
-            .id("\(move.id)-\(day.count(move))").disabled(startHold != nil)
+            .id("\(move.id)-\(day.firstOpen(move) ?? 0)").disabled(startHold != nil)
     }
 
     private func undo() {
+        startHold = nil
         choice = day.sets.last?.move
         restUntil = nil
-        studio.update(date) { if !$0.sets.isEmpty { $0.sets.removeLast() } }
+        studio.update(date) { if !$0.sets.isEmpty { $0.removeSet($0.sets.count - 1) } }
     }
     private func finishWarmUp() {
         warmUntil = nil

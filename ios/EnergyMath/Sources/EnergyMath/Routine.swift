@@ -88,6 +88,8 @@ struct GymDay: Codable {
     // Optional for compatibility with the original v1 JSON store.
     var custom: GymPlan? = nil
     var drafts: [String: GymDraft]? = nil
+    // One per completed set in chronological order. Old logs used consecutive rows.
+    var loggedSlots: [Int]? = nil
 
     func total(_ move: GymMove) -> Int { prescription(move)?.sets ?? move.sets(week: week, light: focus == .light) }
     func count(_ move: GymMove) -> Int { sets.filter { $0.move == move.id }.count }
@@ -100,10 +102,9 @@ struct GymDay: Codable {
         return override > 0 ? min(60, max(5, override)) : 10 + 5 * week
     }
     mutating func append(_ entry: GymSet) {
-        guard warm, pending.contains(where: { $0.id == entry.move }), (1...99).contains(entry.reps),
-              GymDraft.validWeight(entry.pounds) else { return }
-        sets.append(entry)
-        drafts?[entry.move] = nil
+        guard warm, let move = moves.first(where: { $0.id == entry.move }),
+              let slot = firstOpen(move) else { return }
+        logRow(entry, move: move, slot: slot)
     }
 }
 
