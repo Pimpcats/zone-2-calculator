@@ -11,7 +11,8 @@ struct TodayView: View {
     @State private var preview: Int?
     @State private var session: SessionDate?
     @State private var planSettings = false
-    @State private var chooseSession = false
+    @State private var editDate: LogDate?
+    @State private var logDate: LogDate?
     @State private var showCardio = false
 
     private struct SessionDate: Identifiable { let id: Date }
@@ -51,7 +52,7 @@ struct TodayView: View {
                         }.buttonStyle(.plain)
                     }
                     hero
-                    if !selected.focus.moves.isEmpty { exercises }
+                    if !selected.moves.isEmpty { exercises }
                     if goal > 0 { cardio }
                     if meals { menu }
                     tools
@@ -73,15 +74,16 @@ struct TodayView: View {
             .sheet(isPresented: $planSettings) {
                 NavigationStack {
                     Form {
+                        CalendarWorkoutPicker()
                         RoutineSettings()
                         Section("Your week") {
                             ForEach(0..<7, id: \.self) { i in
                                 let item = studio.book.day(date(i))
                                 HStack {
                                     Text(date(i), format: .dateTime.weekday(.abbreviated)).foregroundColor(ZA.muted)
-                                    Text(item.focus.rawValue).fontWeight(.semibold)
+                                    Text(item.title).fontWeight(.semibold)
                                     Spacer()
-                                    if item.focus.hasCardio {
+                                    if item.minutes(override: overrideMinutes) > 0 {
                                         Text("+ \(item.minutes(override: overrideMinutes)) min").font(.subheadline).foregroundColor(ZA.lime)
                                     }
                                 }
@@ -93,11 +95,8 @@ struct TodayView: View {
                     .toolbar { Button("Done") { planSettings = false } }
                 }
             }
-            .confirmationDialog("Choose today’s session", isPresented: $chooseSession, titleVisibility: .visible) {
-                ForEach(GymFocus.allCases, id: \.self) { focus in
-                    Button(focus.rawValue) { studio.update(studio.now) { $0.focus = focus } }
-                }
-            } message: { Text("Changes today only. Keep an easy day between hard glute sessions.") }
+            .sheet(item: $editDate) { item in WorkoutEditor(day: studio.book.day(item.id)) }
+            .sheet(item: $logDate) { item in SetLedger(date: item.id) }
             .confirmationDialog("Choose cardio", isPresented: $showCardio, titleVisibility: .visible) {
                 Button("Treadmill · \(goal) min") { begin(.treadmill) }
                 Button("Indoor bike · \(goal) min") { begin(.indoorBike) }
@@ -158,7 +157,7 @@ struct TodayView: View {
                     .background(active ? ZA.lime : Color.clear, in: Capsule())
                     .contentShape(Rectangle())
                 }.buttonStyle(.plain)
-                .accessibilityLabel(date(day).formatted(.dateTime.weekday(.wide).month().day()) + ", " + item.focus.rawValue)
+                .accessibilityLabel(date(day).formatted(.dateTime.weekday(.wide).month().day()) + ", " + item.title)
                 .accessibilityValue(item.finished ? "Strength complete" : (active ? "Selected" : ""))
             }
         }
@@ -171,22 +170,20 @@ struct TodayView: View {
             HStack {
                 Text(d.finished ? "Strength complete" : (today ? "Today's plan" : "Preview")).studioCaption(tint)
                 Spacer()
-                if today && d.sets.isEmpty {
-                    Button { chooseSession = true } label: {
-                        Label("Change", systemImage: "arrow.left.arrow.right").font(.subheadline.bold())
-                    }.tint(ZA.muted).frame(minHeight: 32)
-                }
+                Button { editDate = LogDate(id: d.date) } label: {
+                    Label("Edit workout", systemImage: "slider.horizontal.3").font(.subheadline.bold())
+                }.tint(tint).frame(minHeight: 44)
             }
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(d.focus.rawValue).font(.system(.largeTitle, design: .rounded).bold()).minimumScaleFactor(0.8)
+                    Text(d.title).font(.system(.largeTitle, design: .rounded).bold()).minimumScaleFactor(0.8)
                     if d.planned > 0 {
-                        Text("\(d.focus.moves.count) exercises" + (goal > 0 ? "  ·  \(goal) min cardio" : "  ·  Easy pace"))
+                        Text("\(d.moves.count) exercises" + (goal > 0 ? "  ·  \(goal) min cardio" : "  ·  Easy pace"))
                             .font(.subheadline.weight(.medium)).foregroundColor(ZA.muted)
-                        Text(d.week == 1 || d.focus == .light ? "One set per exercise" : "Leave two reps in reserve")
+                        Text(d.planned == d.moves.count ? "One set per exercise" : "Leave two reps in reserve")
                             .font(.footnote).foregroundColor(ZA.muted)
                     } else {
-                        Text("Take the day off or enjoy an easy walk.").foregroundColor(ZA.muted)
+                        Text(goal > 0 ? "Cardio only · \(goal) min" : "Take the day off or enjoy an easy walk.").foregroundColor(ZA.muted)
                     }
                 }
                 Spacer(minLength: 0)
@@ -199,7 +196,7 @@ struct TodayView: View {
             if !today {
                 Button("Back to today") { preview = nil }.buttonStyle(StudioCTA(tint: tint))
             } else if d.planned == 0 {
-                Button("Open cardio") { studio.tab = .cardio }.buttonStyle(StudioCTA(tint: tint))
+                Button(goal > 0 ? "Set up cardio" : "Open cardio") { if goal > 0 { openCardio() } else { studio.tab = .cardio } }.buttonStyle(StudioCTA(tint: tint))
             } else if d.finished && goal > doneMinutes {
                 Button { openCardio() } label: { Label("Continue to cardio", systemImage: "figure.walk") }
                     .buttonStyle(StudioCTA(tint: tint))
@@ -228,9 +225,17 @@ struct TodayView: View {
 
     private var exercises: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Strength").font(.title2.bold())
+            HStack {
+                Text("Strength").font(.title2.bold())
+                Spacer()
+                if index <= weekday {
+                    Button { logDate = LogDate(id: selected.date) } label: {
+                        Label("Set log", systemImage: "checklist").font(.subheadline.bold())
+                    }.frame(minHeight: 44)
+                }
+            }
             VStack(spacing: 0) {
-                ForEach(selected.focus.moves) { move in
+                ForEach(selected.moves) { move in
                     NavigationLink {
                         MoveGuide(move: move, day: selected)
                     } label: {
@@ -241,13 +246,20 @@ struct TodayView: View {
                                 .foregroundColor(count == 0 ? ZA.muted : ZA.lime).font(.title3)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(move.name).font(.headline)
-                                Text("\(total) × \(move.target)").font(.subheadline).foregroundColor(ZA.muted)
+                                Text("\(total) × \(selected.target(move))" +
+                                     (selected.prescription(move)?.pounds.map { " · \($0.formatted()) lb" } ?? ""))
+                                    .font(.subheadline).foregroundColor(ZA.muted)
+                                if let draft = selected.drafts?[move.id], draft.reps > 0 {
+                                    Text("\(draft.reps) \(move.unit) in progress").font(.caption.bold()).foregroundColor(ZA.lime)
+                                } else if let last = selected.sets.last(where: { $0.move == move.id }) {
+                                    Text("Set \(count) · " + last.description(for: move)).font(.caption.bold()).foregroundColor(ZA.lime)
+                                }
                             }
                             Spacer()
                             Image(systemName: "chevron.right").font(.caption.bold()).foregroundColor(ZA.muted)
                         }.multilineTextAlignment(.leading).padding(.vertical, 13).contentShape(Rectangle())
                     }.buttonStyle(.plain)
-                    if move.id != selected.focus.moves.last?.id { Divider() }
+                    if move.id != selected.moves.last?.id { Divider() }
                 }
             }.padding(.horizontal, 16).background(ZA.panel, in: RoundedRectangle(cornerRadius: 20))
         }
@@ -321,7 +333,8 @@ struct SetDial: View {
             Circle().fill(ZA.ink.opacity(0.75))
             ForEach(0..<day.planned, id: \.self) { i in
                 let unit = 1.0 / CGFloat(max(1, day.planned))
-                Circle().trim(from: CGFloat(i) * unit + 0.013, to: CGFloat(i + 1) * unit - 0.013)
+                let gap = min(0.013, unit / 5)
+                Circle().trim(from: CGFloat(i) * unit + gap, to: CGFloat(i + 1) * unit - gap)
                     .stroke(i < day.sets.count ? day.focus.tint : day.focus.tint.opacity(0.26),
                             style: StrokeStyle(lineWidth: 7, lineCap: .round))
                     .rotationEffect(.degrees(-90))

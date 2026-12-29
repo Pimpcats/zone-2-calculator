@@ -11,7 +11,7 @@ struct WorkoutView: View {
     @Environment(\.requestReview) private var requestReview
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var savedFlash = false
-    @State private var graphTab = 0
+    @AppStorage("za.zoneTwoFocus") private var zoneTwoFocus = false
     @State private var showReset = false
     @State private var showDisconnect = false
     @AppStorage("reviewAsked") private var reviewAsked = false
@@ -34,7 +34,19 @@ struct WorkoutView: View {
 
     private var activity: ExerciseType { ExerciseType(rawValue: exerciseType) ?? .treadmill }
     private var testing: Bool { vm.restingTesting || vm.recoveryTesting || vm.ownzoneTesting || vm.intervalActive }
-    private var liveBPM: Int? { strap.connected ? vm.bpm : nil }
+    private var liveBPM: Int? {
+        guard strap.connected, let bpm = vm.bpm, HRAccumulator.validBpm.contains(bpm) else { return nil }
+        return vm.active && vm.liveRun.zone == nil ? nil : bpm
+    }
+    private var activeZone: Int {
+        guard vm.active, liveBPM != nil else { return -1 }
+        return vm.liveRun.zone ?? -1
+    }
+    private var alertTitle: String {
+        if vm.usingManualBand { return "Custom alert" }
+        if vm.usingAdaptiveBand { return "Adaptive alert" }
+        return vm.useHRR ? "HR reserve alert" : "Alert range"
+    }
     private var low: Bool { vm.active && (liveBPM ?? Int.max) < vm.floorBpm }
     private var high: Bool { vm.active && (liveBPM ?? 0) > vm.ceilingBpm }
     private var targetTint: Color { high ? ZA.orange : (low ? ZA.lilac : ZA.lime) }
@@ -47,6 +59,7 @@ struct WorkoutView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     heading
                     dashboard
+                    zoneBars
                     setup
                     ProfileReminder()
                     metrics
@@ -118,7 +131,7 @@ struct WorkoutView: View {
             }
             Divider()
             HStack {
-                Label("Target", systemImage: "heart.text.square")
+                Label(alertTitle, systemImage: "heart.text.square")
                     .foregroundColor(ZA.muted)
                 Spacer()
                 Text("\(vm.floorBpm)–\(vm.ceilingBpm) bpm")
@@ -282,23 +295,51 @@ struct WorkoutView: View {
         }.accessibilityElement(children: .combine)
     }
 
+    private var zoneBars: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Picker("Time in zone", selection: $zoneTwoFocus) {
+                Text("All zones").tag(false)
+                Text("Zone 2").tag(true)
+            }.pickerStyle(.segmented)
+            if zoneTwoFocus {
+                let color = Zones.all[1].color
+                let total = vm.timeInZone[2]
+                let scale = max(1, vm.timeInZone.reduce(0, +))
+                HStack {
+                    Text("Zone 2 · Aerobic").foregroundColor(color)
+                    Spacer()
+                    Text(ZoneBarRange.text(2, mhr: vm.mhr) + " bpm").foregroundColor(ZA.muted)
+                }.font(.subheadline.bold())
+                ZoneDurationBar(label: "Active", seconds: activeZone == 2 ? vm.liveRun.zoneTwoSeconds : 0,
+                                scale: scale, color: color, active: activeZone == 2)
+                ZoneDurationBar(label: "Total", seconds: total, scale: scale, color: color, active: false)
+                Text("Active tracks this continuous stretch. Total adds up all your Zone 2 time this workout.")
+                    .font(.footnote).foregroundColor(ZA.muted)
+            } else {
+                TimeInZoneView(timeInZone: vm.timeInZone, currentZone: activeZone, mhr: vm.mhr)
+            }
+            if vm.usingManualBand || vm.usingAdaptiveBand || vm.useHRR {
+                Text("Bars use % of max HR. Alerts use the range above.")
+                    .font(.caption).foregroundColor(ZA.muted)
+            }
+            if !strap.connected {
+                Text("Connect a strap to track time in each zone.")
+                    .font(.footnote).foregroundColor(ZA.muted)
+            }
+        }
+        .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+        .background(ZA.panel, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
     private var charts: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Heart-rate zones").font(.headline)
-            if vm.hrHistory.isEmpty && vm.avgBpm == 0 {
-                Text("Connect a strap and start cardio to see your live chart.")
+            Label("Live zones", systemImage: "waveform.path.ecg").font(.headline)
+            if vm.hrHistory.isEmpty {
+                Text("The heart-rate timeline starts with your first cardio reading.")
                     .font(.subheadline).foregroundColor(ZA.muted)
             } else {
-                Picker("Chart", selection: $graphTab) {
-                    Text("Live zones").tag(0)
-                    Text("Time in zone").tag(1)
-                }.pickerStyle(.segmented)
-                if graphTab == 0 {
-                    ZoneGraphView(history: vm.hrHistory, mhr: vm.mhr, bpm: liveBPM).frame(height: 225)
-                } else {
-                    TimeInZoneView(timeInZone: vm.timeInZone, currentZone: liveBPM == nil ? 0 : vm.currentZone)
-                        .frame(height: 220)
-                }
+                ZoneGraphView(history: vm.hrHistory, mhr: vm.mhr, bpm: activeZone >= 0 ? liveBPM : nil)
+                    .frame(height: 225)
             }
         }
         .padding(16).frame(maxWidth: .infinity, alignment: .leading)

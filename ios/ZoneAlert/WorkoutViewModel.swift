@@ -50,6 +50,7 @@ final class WorkoutViewModel: ObservableObject {
     // Live metrics
     @Published var bpm: Int? = nil
     @Published var currentZone: Int = 0
+    @Published private(set) var liveRun = LiveZoneRun()
     @Published var peakBpm: Int = 0
     @Published var lowBpm: Int = 0     // lowest reading seen (for resting-HR measurement)
     @Published var duration: TimeInterval = 0
@@ -260,9 +261,13 @@ final class WorkoutViewModel: ObservableObject {
 
     init() {
         hrm.onReading = { [weak self] bpm in self?.ingest(bpm: bpm) }
-        hrm.onNoReading = { [weak self] in self?.bpm = nil }
+        hrm.onNoReading = { [weak self] in self?.bpm = nil; self?.liveRun.interrupt() }
         hrm.onRR = { [weak self] rrs in self?.handleRR(rrs) }
-        hrm.onDisconnect = { [weak self] in self?.scheduleAutoSave(); self?.syncLiveActivity() }
+        hrm.onDisconnect = { [weak self] in
+            self?.liveRun.interrupt()
+            self?.scheduleAutoSave()
+            self?.syncLiveActivity()
+        }
         hrm.onReconnect = { [weak self] in self?.cancelAutoSave(); self?.syncLiveActivity() }
         loadTodayThreshold()
         liveActivity.endOrphaned()   // clear any Island/banner left over from a prior session
@@ -381,6 +386,7 @@ final class WorkoutViewModel: ObservableObject {
     func disconnectStrap() {
         cancelAutoSave()
         autoSaveIfNeeded()      // user took the strap off — save what they did
+        liveRun.interrupt()
         hrm.disconnect()
         syncLiveActivity()
     }
@@ -391,6 +397,7 @@ final class WorkoutViewModel: ObservableObject {
         if duration == 0 { goalReached = false }   // fresh start resets the goal alert
         sessionSaved = false
         startDate = Date().addingTimeInterval(-accumulated)
+        liveRun.interrupt()
         hr.begin(at: Date().timeIntervalSinceReferenceDate)
         lastIndoorDuration = duration
         if effectiveDistanceSource == .gps { loc.start() }   // only when outdoor + GPS toggle on
@@ -404,6 +411,7 @@ final class WorkoutViewModel: ObservableObject {
         accumulated = duration
         loc.pause()
         timer?.invalidate()
+        liveRun.interrupt()
         hr.pause()
         syncLiveActivity()
     }
@@ -417,6 +425,7 @@ final class WorkoutViewModel: ObservableObject {
         calories = 0
         indoorDistMiles = 0
         lastIndoorDuration = 0
+        liveRun.interrupt()
         timeInZone = Array(repeating: 0, count: 6)
         hrHistory = []
         peakBpm = 0
@@ -860,7 +869,14 @@ final class WorkoutViewModel: ObservableObject {
         guard active else { return }
         // Credit the real time since the previous reading — see HRAccumulator for how
         // bursts, short gaps and dropouts are handled. A dropout is credited nothing.
-        if let credit = hr.add(bpm: value, at: Date().timeIntervalSinceReferenceDate) {
+        let timestamp = Date().timeIntervalSinceReferenceDate
+        let contribution = hr.add(bpm: value, at: timestamp)
+        if hrm.connected && HRAccumulator.validBpm.contains(value) {
+            liveRun.observe(zone: z, at: timestamp, credit: contribution)
+        } else {
+            liveRun.interrupt()
+        }
+        if let credit = contribution {
             timeInZone[z] += credit.seconds
             calories += Energy.keytelKcalPerMin(bpm: credit.bpm, weightKg: weightKg,
                                                 age: age, isMale: isMale) * credit.seconds / 60.0
@@ -878,6 +894,9 @@ final class WorkoutViewModel: ObservableObject {
 
     private func tick() {
         guard active, let s = startDate else { return }
+        if liveRun.zone != nil && (!hrm.connected || liveRun.isStale(at: Date().timeIntervalSinceReferenceDate)) {
+            liveRun.interrupt()
+        }
         duration = Date().timeIntervalSince(s)
         if effectiveDistanceSource == .speed {
             let d = duration - lastIndoorDuration

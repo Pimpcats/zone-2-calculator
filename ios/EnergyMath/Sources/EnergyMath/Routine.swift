@@ -85,19 +85,25 @@ struct GymDay: Codable {
     var focus: GymFocus
     var warm = false
     var sets: [GymSet] = []
+    // Optional for compatibility with the original v1 JSON store.
+    var custom: GymPlan? = nil
+    var drafts: [String: GymDraft]? = nil
 
-    func total(_ move: GymMove) -> Int { move.sets(week: week, light: focus == .light) }
+    func total(_ move: GymMove) -> Int { prescription(move)?.sets ?? move.sets(week: week, light: focus == .light) }
     func count(_ move: GymMove) -> Int { sets.filter { $0.move == move.id }.count }
-    var planned: Int { focus.moves.reduce(0) { $0 + total($1) } }
-    var pending: [GymMove] { focus.moves.filter { count($0) < total($0) } }
+    var planned: Int { moves.reduce(0) { $0 + total($1) } }
+    var pending: [GymMove] { moves.filter { count($0) < total($0) } }
     var finished: Bool { planned > 0 && pending.isEmpty }
     func minutes(override: Int) -> Int {
+        if let minutes = custom?.cardioMinutes { return minutes }
         guard focus.hasCardio else { return 0 }
         return override > 0 ? min(60, max(5, override)) : 10 + 5 * week
     }
     mutating func append(_ entry: GymSet) {
-        guard warm, pending.contains(where: { $0.id == entry.move }), entry.reps > 0 else { return }
+        guard warm, pending.contains(where: { $0.id == entry.move }), (1...99).contains(entry.reps),
+              GymDraft.validWeight(entry.pounds) else { return }
         sets.append(entry)
+        drafts?[entry.move] = nil
     }
 }
 
@@ -106,6 +112,7 @@ struct GymDay: Codable {
 struct GymBook: Codable {
     var anchor: Date
     private(set) var days: [GymDay] = []
+    var weekly: [WeekPlan]? = nil
 
     static func weekday(_ date: Date, _ cal: Calendar = .current) -> Int {
         (cal.component(.weekday, from: date) + 5) % 7
@@ -125,7 +132,9 @@ struct GymBook: Codable {
     }
     func day(_ date: Date, _ cal: Calendar = .current) -> GymDay {
         if let saved = days.first(where: { cal.isDate($0.date, inSameDayAs: date) }) { return saved }
-        return GymDay(date: date, week: week(date, cal), focus: GymFocus.schedule[Self.weekday(date, cal)])
+        let template = recurringPlan(date, cal)
+        return GymDay(date: date, week: week(date, cal),
+                      focus: template?.focus ?? GymFocus.schedule[Self.weekday(date, cal)], custom: template)
     }
     mutating func save(_ day: GymDay, _ cal: Calendar = .current) {
         days.removeAll { cal.isDate($0.date, inSameDayAs: day.date) }

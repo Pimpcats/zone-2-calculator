@@ -32,6 +32,12 @@ final class Studio: ObservableObject {
         book.save(day)
         persist()
     }
+    func setPlan(_ plan: GymPlan, date: Date, repeatWeekly: Bool, stopRepeating: Bool) -> Bool {
+        guard book.setPlan(plan, date: date, repeatWeekly: repeatWeekly, stopRepeating: stopRepeating) else { return false }
+        persist()
+        return true
+    }
+
     func chooseWeek(_ n: Int) {
         book.anchor = Calendar.current.date(byAdding: .weekOfYear, value: 1 - n, to: now) ?? now
         persist()
@@ -120,6 +126,7 @@ struct RoutineSettings: View {
 struct LiftHistory: View {
     @EnvironmentObject private var studio: Studio
     @State private var expanded = false
+    @State private var editing: LogDate?
 
     var body: some View {
         let log = studio.book.days.filter { !$0.sets.isEmpty }.sorted { $0.date > $1.date }
@@ -141,8 +148,14 @@ struct LiftHistory: View {
                     ForEach(log, id: \.date) { day in
                         VStack(alignment: .leading, spacing: 8) {
                             Divider()
-                            Text(day.focus.rawValue + " · " + day.date.formatted(date: .abbreviated, time: .omitted)).bold()
-                            ForEach(day.focus.moves.filter { day.count($0) > 0 }) { move in
+                            Button { editing = LogDate(id: day.date) } label: {
+                                HStack {
+                                    Text(day.title + " · " + day.date.formatted(date: .abbreviated, time: .omitted)).bold()
+                                    Spacer()
+                                    Label("Edit", systemImage: "pencil").font(.subheadline.bold()).foregroundColor(ZA.lime)
+                                }.frame(minHeight: 44).contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                            ForEach(day.moves.filter { day.count($0) > 0 }) { move in
                                 VStack(alignment: .leading) {
                                     Text(move.name).foregroundColor(ZA.muted)
                                     Text(day.sets.filter { $0.move == move.id }.map { $0.description(for: move) }.joined(separator: "   /   "))
@@ -153,8 +166,11 @@ struct LiftHistory: View {
                 }
             }
         }.studioTile()
+        .sheet(item: $editing) { item in SetLedger(date: item.id) }
     }
 }
+
+struct LogDate: Identifiable { let id: Date }
 
 extension GymSet {
     func description(for exercise: GymMove) -> String {

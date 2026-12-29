@@ -87,7 +87,7 @@ struct ZoneGraphView: View {
                 .overlay(alignment: .topLeading) {
                     VStack(spacing: 0) {
                         ForEach(Array((1...5).reversed()), id: \.self) { z in
-                            Text(zoneRange(z))
+                            Text(ZoneBarRange.text(z, mhr: mhr))
                                 .font(.caption2.bold().monospacedDigit())
                                 .foregroundColor(.white.opacity(0.5))
                                 .padding(.leading, 6)
@@ -99,10 +99,6 @@ struct ZoneGraphView: View {
                 }
             }
         }
-    }
-
-    private func zoneRange(_ z: Int) -> String {
-        "\(Zones.lowerBpm(zone: z, mhr: mhr))–\(Zones.upperBpm(zone: z, mhr: mhr))"
     }
 
     private func yFor(_ bpm: Int, _ h: CGFloat) -> CGFloat {
@@ -129,42 +125,77 @@ struct ZoneGraphView: View {
 
 // MARK: - Time in zone bars
 
-struct TimeInZoneView: View {
-    let timeInZone: [Double]   // index 1...5 used
-    let currentZone: Int
-
-    private var maxValue: Double {
-        max(timeInZone[1...5].max() ?? 1, 1)
+enum ZoneBarRange {
+    /// The classifier uses a strict upper bound. Display each BPM in only one row.
+    static func text(_ zone: Int, mhr: Int) -> String {
+        let low = Zones.lowerBpm(zone: zone, mhr: mhr)
+        if zone == 5 { return "\(low)+" }
+        let last = Zones.upperBpm(zone: zone, mhr: mhr) - 1
+        return "\(low)–\(last)"
     }
+}
+
+struct TimeInZoneView: View {
+    let timeInZone: [Double]
+    let currentZone: Int
+    var mhr: Int? = nil  // Omitted for old logs with unknown historical boundaries.
 
     var body: some View {
+        let longest = max(timeInZone.dropFirst().prefix(5).max() ?? 0, 1)
         VStack(spacing: 6) {
-            ForEach(Array((1...5).reversed()), id: \.self) { z in
-                HStack(spacing: 8) {
-                    Text("\(z)")
-                        .font(.callout.bold())
-                        .frame(width: 16)
-                        .foregroundColor(.white)
-                    GeometryReader { g in
-                        ZStack(alignment: .leading) {
-                            RoundedRectangle(cornerRadius: 4).fill(Zones.all[z - 1].color.opacity(0.22))
-                            RoundedRectangle(cornerRadius: 4)
-                                .fill(Zones.all[z - 1].color)
-                                .frame(width: max(2, g.size.width * CGFloat(timeInZone[z] / maxValue)))
-                            Text(WorkoutViewModel.clock(timeInZone[z]))
-                                .font(.caption.monospacedDigit())
-                                .foregroundColor(.white)
-                                .frame(maxWidth: .infinity, alignment: .trailing)
-                                .padding(.trailing, 8)
-                        }
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 4)
-                                .stroke(Color.white, lineWidth: currentZone == z ? 2 : 0)
-                        )
-                    }
-                }
-                .frame(height: 34)
+            ForEach(Array(Zones.all.reversed())) { z in
+                let seconds = timeInZone.indices.contains(z.id) ? timeInZone[z.id] : 0
+                ZoneDurationBar(label: "Z\(z.id)", seconds: seconds, scale: longest, color: z.color,
+                                active: currentZone == z.id, range: mhr.map { ZoneBarRange.text(z.id, mhr: $0) })
             }
         }
+    }
+}
+
+/// A stable, high-contrast time label stays legible even on the yellow Zone 1 bar.
+struct ZoneDurationBar: View {
+    let label: String
+    let seconds: Double
+    let scale: Double
+    let color: Color
+    let active: Bool
+    var range: String? = nil
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                                                : AnyLayout(HStackLayout(spacing: 6))
+        return layout {
+            HStack(spacing: 5) {
+                Text(label).font(.subheadline.bold()).foregroundColor(color)
+                if let range {
+                    Text(range).font(.caption.monospacedDigit()).foregroundColor(active ? .white : ZA.muted)
+                }
+            }
+            .frame(minWidth: range == nil ? 50 : 88, alignment: .leading)
+            HStack(spacing: 8) {
+                GeometryReader { geo in
+                    let share = max(0, min(1, seconds / max(1, scale)))
+                    ZStack(alignment: .leading) {
+                        RoundedRectangle(cornerRadius: 6).fill(color.opacity(0.22))
+                        RoundedRectangle(cornerRadius: 6).fill(color)
+                            .frame(width: geo.size.width * CGFloat(share))
+                        if active {
+                            Image(systemName: "chevron.right.circle.fill").font(.caption.bold())
+                                .foregroundColor(.white).background(Circle().fill(ZA.ink))
+                                .padding(.leading, 4)
+                        }
+                    }
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.white, lineWidth: active ? 2 : 0))
+                }.frame(height: 25)
+                Text(WorkoutViewModel.clock(seconds))
+                    .font(.subheadline.weight(active ? .bold : .medium).monospacedDigit())
+                    .foregroundColor(active ? .white : ZA.muted)
+                    .lineLimit(1).minimumScaleFactor(0.7)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label + (range.map { ", \($0) beats per minute" } ?? ""))
+        .accessibilityValue((active ? "Current zone, " : "") + WorkoutViewModel.clock(seconds))
     }
 }

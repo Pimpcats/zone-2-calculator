@@ -11,13 +11,20 @@ rate falls out of zone.
 ## Today
 Open **Today** to see the current session. Tap a date to preview another day this week.
 The week button shows the full schedule and controls for rest time, cardio duration,
-meal visibility and training week. **Change** swaps an unstarted session for another
-focus or a rest day. The Monday–Sunday schedule is glutes, upper body, light glutes,
+meal visibility and training week. **Edit workout** changes the selected date or repeats a plan on that weekday.
+Choose any date in the week menu to reach other weeks. Expand an exercise to edit its
+sets, reps, seconds or target weight, or move it up or down. Add a built-in or custom
+exercise and adjust cardio minutes. To remove an exercise with saved progress, clear
+its unfinished set or remove its completed sets in **Set log** first. The Monday–Sunday schedule is glutes, upper body, light glutes,
 abs, glutes, abs and rest. There is no scheduled cardio on Wednesday or Sunday.
 
 **Start workout** guides a five-minute warm-up and one set at a time. Check the
 start and finish drawings, adjust the rep count, optionally enter weight in pounds,
-and tap **Log set**. Switch exercises if equipment is busy. Rest defaults to 90
+and tap **Log set**. Tap + once per rep, tap a number to count through it, or use
+the target count. Every set keeps its own weight. A blank weight is allowed. The
+next set starts at zero reps. **Set log** lets you edit or remove individual sets,
+including from **Progress → Training log**. Switch exercises if equipment is busy.
+The guided session remembers unfinished reps and weight on this device. Rest defaults to 90
 seconds. **Close** preserves logged sets on the device. **Undo** removes the most
 recent set while the guide is open. **Progress** lists strength history separately
 from cardio. The strength log is local and is outside the cardio backup and Apple Health.
@@ -35,6 +42,13 @@ checklist. Change portions and ingredients for your needs. Hide it in the week m
 to focus on training.
 
 ## Cardio dashboard
+**All zones** shows the original five color bars, the current zone and time spent
+in each zone. **Zone 2** shows the current uninterrupted stretch alongside total
+time in that zone this workout. Pausing, leaving Zone 2 or losing fresh heart-rate
+data resets Active. Total retains the existing short-gap interpolation. These bars
+use the standard percentage-of-maximum zones, even when an alert is customized.
+The scrolling heart-rate graph is still available below the dashboard.
+
 A Polar-style live dashboard shows:
 - **Heart rate**, **live HR-zone graph**, and **time-in-zone** breakdown — from the strap.
 - **Distance** and **Pace** — from the iPhone's GPS (a chest strap has no GPS).
