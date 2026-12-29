@@ -42,6 +42,7 @@ struct WalkTestView: View {
                     Label("Walk for 5 minutes.", systemImage: "2.circle.fill")
                     Label("Say a sentence and rate the effort.", systemImage: "3.circle.fill")
                 }
+                .listRowBackground(ZA.panel)
                 Section {
                     if busy {
                         Text("Finish your workout or other test first.")
@@ -52,7 +53,7 @@ struct WalkTestView: View {
                             Label("Begin walk", systemImage: "play.fill")
                                 .font(.headline).frame(maxWidth: .infinity, minHeight: 38)
                         }
-                        .buttonStyle(.borderedProminent).tint(.red)
+                        .buttonStyle(StudioCTA())
                         if hrm.connected {
                             Label(hrm.deviceName ?? "Strap connected", systemImage: "heart.fill")
                         } else {
@@ -71,7 +72,7 @@ struct WalkTestView: View {
                     if let match = saved.sharedSetting {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Comfortable on all 3 days").font(.subheadline)
-                            Text(WalkTest.stages[match].setting).font(.headline).foregroundColor(.mint)
+                            Text(WalkTest.stages[match].setting).font(.headline).foregroundColor(ZA.lime)
                             let rates = saved.days.compactMap { day in
                                 day.results.first(where: { $0.index == match })?.bpm
                             }
@@ -112,6 +113,8 @@ struct WalkTestView: View {
                     Text("Keeps the latest walk per day on this device. This estimates a conversational pace. It can’t measure FatMax or change your heart-rate zones.")
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(ZA.ink)
             .navigationTitle("Walk Test")
         }
         .fullScreenCover(isPresented: $showingWalk) {
@@ -162,7 +165,7 @@ private struct GuidedWalk: View {
                 controls
             }
         }
-        .background(Color.black.ignoresSafeArea())
+        .background(ZA.ink.ignoresSafeArea())
         .onAppear {
             originalIdleState = UIApplication.shared.isIdleTimerDisabled
             UIApplication.shared.isIdleTimerDisabled = true
@@ -219,7 +222,7 @@ private struct GuidedWalk: View {
             }
             HStack(spacing: 5) {
                 ForEach(WalkTest.stages.indices, id: \.self) { i in
-                    Capsule().fill(i == walk.index ? Color.mint :
+                    Capsule().fill(i == walk.index ? ZA.lime :
                         (walk.results.contains { $0.index == i } ? Color.white : Color.gray.opacity(0.4)))
                         .frame(height: 5)
                 }
@@ -245,7 +248,7 @@ private struct GuidedWalk: View {
             } else if hrm.connected {
                 Text("Waiting for heart rate…").foregroundColor(.secondary)
             } else {
-                Button("Connect strap (optional)") { hrm.startScanning() }.tint(.mint)
+                Button("Connect strap (optional)") { hrm.startScanning() }.tint(ZA.lime)
             }
             if !walk.running && walk.elapsed > 0 {
                 Text("Timer paused. Check the treadmill before you resume.")
@@ -263,22 +266,22 @@ private struct GuidedWalk: View {
 
     private func metric(_ value: String, _ label: String) -> some View {
         VStack(spacing: 4) {
-            Text(value).font(.system(size: 42, weight: .bold, design: .rounded)).foregroundColor(.mint)
+            Text(value).font(.system(size: 42, weight: .bold, design: .rounded)).foregroundColor(ZA.lime)
             Text(label).font(.headline)
         }
         .frame(maxWidth: .infinity).padding(.vertical, 14)
-        .background(Color.mint.opacity(0.11), in: RoundedRectangle(cornerRadius: 18))
+        .background(ZA.lime.opacity(0.11), in: RoundedRectangle(cornerRadius: 18))
     }
 
     private var sentence: some View {
         VStack(spacing: 8) {
-            Text("Say this out loud").font(.headline).foregroundColor(.mint)
+            Text("Say this out loud").font(.headline).foregroundColor(ZA.lime)
             Text("“I can keep walking at this pace and still have a conversation.”").font(.title3)
         }
     }
 
     @ViewBuilder private var checkIn: some View {
-        Text("\(walk.stage.name) complete").font(.headline).foregroundColor(.mint)
+        Text("\(walk.stage.name) complete").font(.headline).foregroundColor(ZA.lime)
         if walk.isCoolingDown {
             Text("Stop the treadmill safely before answering.").font(.headline)
         } else if answer == .difficult {
@@ -292,11 +295,11 @@ private struct GuidedWalk: View {
                     Button { rate(speech, effort) } label: {
                         Text("\(effort)").font(.title3.bold()).frame(maxWidth: .infinity, minHeight: 48)
                     }
-                    .buttonStyle(.bordered).tint(.mint)
+                    .buttonStyle(.bordered).tint(ZA.lime)
                     .accessibilityLabel("Effort \(effort) out of 10")
                 }
             }
-            Button("Change speech answer") { answer = nil }.tint(.mint)
+            Button("Change speech answer") { answer = nil }.tint(ZA.lime)
         } else {
             Text("How was your breathing?").font(.title.bold()).multilineTextAlignment(.center)
             Text("“I can keep walking at this pace and still have a conversation.”")
@@ -314,7 +317,7 @@ private struct GuidedWalk: View {
         } label: {
             Text(title).font(.headline).frame(maxWidth: .infinity, minHeight: 44)
         }
-        .buttonStyle(.bordered).tint(.mint)
+        .buttonStyle(.bordered).tint(ZA.lime)
     }
 
     private var controls: some View {
@@ -337,7 +340,7 @@ private struct GuidedWalk: View {
         Button(action: action) {
             Text(text).font(.headline).foregroundColor(.black)
                 .frame(maxWidth: .infinity, minHeight: 40)
-        }.buttonStyle(.borderedProminent).tint(.mint)
+        }.buttonStyle(.borderedProminent).tint(ZA.lime)
     }
 
     private func rate(_ speech: WalkSpeech, _ effort: Int) {
@@ -366,7 +369,7 @@ private struct WalkReport: View {
         VStack(alignment: .leading, spacing: 16) {
             if let point = day.firstMatch {
                 Text("Your starting pace").font(.title.bold())
-                Text(WalkTest.stages[point.index].setting).font(.title2.bold()).foregroundColor(.mint)
+                Text(WalkTest.stages[point.index].setting).font(.title2.bold()).foregroundColor(ZA.lime)
                 if let bpm = point.bpm { Text("Last-minute average · \(bpm) bpm") }
                 Text("This was the first step where you could talk while breathing faster and rated the effort 3–4 out of 10.")
             } else {

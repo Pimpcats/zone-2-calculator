@@ -21,6 +21,7 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var vm = WorkoutViewModel()
     @StateObject private var store = WorkoutStore()
+    @StateObject private var studio = Studio()
 
     @AppStorage("age") private var age: Int = 40
     @AppStorage("isMale") private var isMale: Bool = true
@@ -35,7 +36,7 @@ struct ContentView: View {
     @AppStorage("voiceId") private var voiceId: String = ""
     @AppStorage("liveBanner") private var liveBanner: Bool = true
     @AppStorage("zoneAlerts") private var zoneAlerts: Bool = true
-    @AppStorage("useMeasuredMax") private var useMeasuredMax: Bool = true
+    @AppStorage("useMeasuredMax") private var useMeasuredMax: Bool = false
     @AppStorage("measuredMax") private var measuredMax: Int = 190
     @AppStorage("adaptiveHRV") private var adaptiveHRV: Bool = false
     @AppStorage("exerciseType") private var exerciseType: String = ExerciseType.treadmill.rawValue
@@ -46,31 +47,60 @@ struct ContentView: View {
     @AppStorage("heightIn") private var heightIn: Int = 68
     @AppStorage("workoutGoalMin") private var workoutGoalMin: Int = 30
 
-    var body: some View {
-        TabView {
+    private var tests: some View {
+        VStack(spacing: 0) {
+            Picker("Assessment", selection: $studio.advancedTests) {
+                Text("Walk Test").tag(false)
+                Text("Advanced").tag(true)
+            }
+            .pickerStyle(.segmented).padding(.horizontal, 18).padding(.vertical, 10)
+            .disabled(vm.restingTesting || vm.ownzoneTesting || vm.intervalActive || vm.recoveryTesting)
+            if studio.advancedTests {
+                VO2MaxView(vm: vm, restingHR: $restingHR,
+                           useMeasuredMax: $useMeasuredMax, measuredMax: $measuredMax,
+                           customBand: $customBand, floorBpmManual: $floorBpmManual,
+                           ceilingBpmManual: $ceilingBpmManual)
+            } else {
+                WalkTestView(vm: vm, hrm: vm.hrm)
+            }
+        }.background(ZA.ink.ignoresSafeArea())
+    }
+
+    private var dashboard: some View {
+        TabView(selection: $studio.tab) {
+            TodayView(vm: vm, store: store)
+                .tabItem { Label("Today", systemImage: "calendar") }.tag(AppSection.today)
             WorkoutView(vm: vm, store: store)
-                .tabItem { Label("Workout", systemImage: "figure.run") }
-            WalkTestView(vm: vm, hrm: vm.hrm)
-                .tabItem { Label("Walk Test", systemImage: "figure.walk") }
-            VO2MaxView(vm: vm, restingHR: $restingHR,
-                       useMeasuredMax: $useMeasuredMax, measuredMax: $measuredMax,
-                       customBand: $customBand, floorBpmManual: $floorBpmManual,
-                       ceilingBpmManual: $ceilingBpmManual)
-                .tabItem { Label("VO2 Max", systemImage: "lungs.fill") }
+                .tabItem { Label("Cardio", systemImage: "waveform.path.ecg") }.tag(AppSection.cardio)
+            tests.tabItem { Label("Tests", systemImage: "figure.walk") }.tag(AppSection.tests)
             ProgressTabView(store: store)
-                .tabItem { Label("Progress", systemImage: "chart.bar.fill") }
+                .tabItem { Label("Progress", systemImage: "chart.bar.fill") }.tag(AppSection.progress)
             SettingsView(vm: vm, hrm: vm.hrm, store: store, age: $age, isMale: $isMale, weightLbs: $weightLbs,
                          restingHR: $restingHR, bandZone: $bandZone, customBand: $customBand,
                          floorBpmManual: $floorBpmManual, ceilingBpmManual: $ceilingBpmManual,
                          useHRR: $useHRR, voiceEnabled: $voiceEnabled, voiceId: $voiceId, liveBanner: $liveBanner,
                          zoneAlerts: $zoneAlerts,
                          useMeasuredMax: $useMeasuredMax, measuredMax: $measuredMax)
-                .tabItem { Label("Settings", systemImage: "gearshape.fill") }
+                .tabItem { Label("Settings", systemImage: "gearshape.fill") }.tag(AppSection.settings)
         }
-        .tint(.red)
+        .environmentObject(studio)
+        .tint(ZA.lime)
         .preferredColorScheme(.dark)
-        .onAppear { vm.store = store; applySettings(); requestNotifications(); vm.loc.requestAuthorization(); vm.hrm.autoConnectIfPinned() }
-        .onChange(of: scenePhase) { phase in if phase == .active { vm.hrm.autoConnectIfPinned() } }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in studio.refreshDay() }
+        .onChange(of: studio.tab) { tab in
+            if tab == .cardio {
+                requestNotifications()
+                if gpsEnabled { vm.loc.requestAuthorization() }
+            }
+        }
+        .onAppear { vm.store = store; applySettings(); vm.hrm.autoConnectIfPinned() }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active { studio.refreshDay(); vm.hrm.autoConnectIfPinned() }
+        }
+    }
+
+    var body: some View {
+        dashboard
         .onChange(of: age) { _ in applySettings() }
         .onChange(of: isMale) { _ in applySettings() }
         .onChange(of: weightLbs) { _ in applySettings() }
@@ -90,7 +120,10 @@ struct ContentView: View {
         .onChange(of: voiceId) { _ in applySettings() }
         .onChange(of: adaptiveHRV) { _ in applySettings() }
         .onChange(of: exerciseType) { _ in applySettings() }
-        .onChange(of: gpsEnabled) { _ in applySettings() }
+        .onChange(of: gpsEnabled) { enabled in
+            if enabled { vm.loc.requestAuthorization() }
+            applySettings()
+        }
         .onChange(of: treadmillMph) { _ in applySettings() }
         .onChange(of: treadmillGrade) { _ in applySettings() }
         .onChange(of: treadmillJogging) { _ in applySettings() }
@@ -128,346 +161,6 @@ struct ContentView: View {
     }
 }
 
-// MARK: - Workout dashboard
-
-struct WorkoutView: View {
-    @ObservedObject var vm: WorkoutViewModel
-    @ObservedObject var store: WorkoutStore
-    @State private var savedFlash = false
-    @State private var graphTab = 0
-    @Environment(\.requestReview) private var requestReview
-    @AppStorage("reviewAsked") private var reviewAsked = false
-    @AppStorage("healthEnabled") private var healthEnabled = false
-    @AppStorage("healthShortcutEnabled") private var healthShortcutEnabled = false
-    @AppStorage("adaptiveHRV") private var adaptiveHRV = false
-    @AppStorage("exerciseType") private var exerciseType = ExerciseType.treadmill.rawValue
-    @AppStorage("gpsEnabled") private var gpsEnabled = false
-    @AppStorage("treadmillMph") private var treadmillMph: Double = 3.0
-    @AppStorage("treadmillGrade") private var treadmillGrade: Double = 0
-    @AppStorage("treadmillJogging") private var treadmillJogging = false
-    @AppStorage("workoutGoalMin") private var workoutGoalMin = 30
-
-    private var tooLow: Bool { vm.connected && vm.active && (vm.bpm ?? 999) < vm.floorBpm }
-    private var tooHigh: Bool { vm.connected && vm.active && (vm.bpm ?? 0) > vm.ceilingBpm }
-    private var outOfBand: Bool { tooLow || tooHigh }
-
-    var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            (tooHigh ? Color.red.opacity(0.18) : (tooLow ? Color.blue.opacity(0.16) : Color.clear))
-                .ignoresSafeArea()
-                .animation(.easeInOut(duration: 0.3), value: outOfBand)
-
-            VStack(spacing: 0) {
-                topBar
-                ScrollView {
-                    VStack(spacing: 18) {
-                        zoneIndicator
-                        metricsGrid
-                        EnergyCompareCard(vm: vm)
-                        pager
-                        goalCard
-                        bandBar
-                        adaptiveCard
-                        exerciseCard
-                    }
-                    .padding(.horizontal, 18)
-                    .padding(.top, 6)
-                }
-                bottomBar
-            }
-
-            if savedFlash {
-                Text("Workout saved ✓")
-                    .font(.subheadline.bold())
-                    .padding(.horizontal, 18).padding(.vertical, 10)
-                    .background(Capsule().fill(Color.green))
-                    .foregroundColor(.black)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .padding(.top, 60)
-                    .frame(maxHeight: .infinity, alignment: .top)
-            }
-        }
-    }
-
-    private var adaptiveCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Toggle(isOn: $adaptiveHRV) {
-                Label("Adaptive HRV zones", systemImage: "waveform.path.ecg")
-                    .font(.subheadline.bold())
-            }
-            .tint(.green)
-            Text(adaptiveDescription)
-                .font(.caption2).foregroundColor(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.05)))
-    }
-
-    private var adaptiveDescription: String {
-        if !adaptiveHRV {
-            return "Off — zones use your Max HR formula. Turn on to auto-adjust your Zone 2 each day from your heart-rate variability (DFA-α1) while you train."
-        }
-        if vm.adaptiveThresholdHR > 0 {
-            return "On — today's Zone 2 set from your HRV: ceiling \(vm.adaptiveThresholdHR) bpm (floor \(vm.floorBpm))."
-        }
-        return "On — reading your HRV during this workout to find today's threshold. Until it locks in, your Max-HR zones apply. Ramp effort up gradually for a clean read."
-    }
-
-    private var exerciseCard: some View {
-        let type = ExerciseType(rawValue: exerciseType) ?? .treadmill
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Label("Exercise", systemImage: type.icon).font(.subheadline.bold())
-                Spacer()
-                Picker("", selection: $exerciseType) {
-                    ForEach(ExerciseType.allCases) { t in Text(t.rawValue).tag(t.rawValue) }
-                }
-                .pickerStyle(.menu).tint(.orange)
-            }
-            switch type.distanceSource {
-            case .speed:
-                Stepper(value: $treadmillMph, in: 0.5...30, step: 0.1) {
-                    HStack {
-                        Text("Speed")
-                        Spacer()
-                        Text(String(format: "%.1f mph", treadmillMph))
-                            .font(.callout.bold().monospacedDigit()).foregroundColor(.orange)
-                    }
-                }
-                if type == .treadmill {
-                    Stepper(value: $treadmillGrade, in: 0...20, step: 0.5) {
-                        HStack {
-                            Text("Incline")
-                            Spacer()
-                            Text(String(format: "%.1f%%", treadmillGrade))
-                                .font(.callout.bold().monospacedDigit()).foregroundColor(.orange)
-                        }
-                    }
-                    if treadmillMph >= Energy.jogMinMph && treadmillMph < Energy.runMinMph {
-                        Toggle("Jogging (not walking) at this speed", isOn: $treadmillJogging)
-                            .font(.subheadline).tint(.orange)
-                    }
-                }
-                Text(type == .treadmill
-                     ? "Distance & pace come from this speed. Speed and incline also drive a second calorie estimate to compare with the heart-rate one — keep them matched to the treadmill."
-                     : "Distance & pace come from this speed. Calories stay heart-rate based.")
-                    .font(.caption2).foregroundColor(.secondary)
-            case .gps:
-                Toggle(isOn: $gpsEnabled) {
-                    Label("Track distance with GPS", systemImage: "location.fill").font(.subheadline)
-                }
-                .tint(.green)
-                Text(gpsEnabled
-                     ? "Outdoor — distance & pace come from GPS. Calories stay heart-rate based."
-                     : "GPS off — only heart rate, zones, time & calories are tracked. Turn on for distance & pace.")
-                    .font(.caption2).foregroundColor(.secondary)
-            case .none:
-                Text("Distance & pace aren't tracked for this type. Heart rate, zones, time & calories still are.")
-                    .font(.caption2).foregroundColor(.secondary)
-            }
-        }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.05)))
-    }
-
-    private var goalCard: some View {
-        let goalSec = workoutGoalMin * 60
-        let remaining = max(0, goalSec - Int(vm.duration))
-        let reached = vm.active && Int(vm.duration) >= goalSec
-        return VStack(spacing: 8) {
-            Stepper(value: $workoutGoalMin, in: 5...300, step: 5) {
-                Label("Workout goal: \(workoutGoalMin) min", systemImage: "target")
-                    .font(.subheadline.bold())
-            }
-            if reached {
-                Text("🎉 Goal reached — \(workoutGoalMin) min")
-                    .font(.title3.bold()).foregroundColor(.green)
-            } else {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Image(systemName: "hourglass").foregroundColor(.red)
-                    Text(WorkoutViewModel.clock(TimeInterval(remaining)))
-                        .font(.system(size: 34, weight: .bold, design: .rounded)).monospacedDigit()
-                    Text(vm.active ? "left" : "to go").font(.caption).foregroundColor(.secondary)
-                }
-            }
-        }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.05)))
-    }
-
-    private var topBar: some View {
-        HStack {
-            Image(systemName: "heart.fill").foregroundColor(.red)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text("Workout").font(.headline.bold())
-                    Text("v\(AppInfo.version)").font(.caption2).foregroundColor(.secondary)
-                }
-                Text(vm.connected ? vm.statusText : "Strap not connected")
-                    .font(.caption2)
-                    .foregroundColor(vm.connected ? .green : .secondary)
-                    .lineLimit(1)
-            }
-            Spacer()
-            if vm.duration > 0 {
-                Button {
-                    let record = vm.makeRecord()
-                    store.add(record)
-                    // One route only — both on would log the workout to Health twice.
-                    if healthEnabled { vm.health.save(record) }
-                    else if healthShortcutEnabled { HealthShortcut.send(record) }
-                    vm.reset()
-                    withAnimation { savedFlash = true }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-                        withAnimation { savedFlash = false }
-                    }
-                    if store.records.count >= 2 && !reviewAsked {   // ask at a happy moment
-                        reviewAsked = true
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { requestReview() }
-                    }
-                } label: {
-                    Label("Finish", systemImage: "checkmark.circle.fill")
-                        .font(.subheadline.bold())
-                        .foregroundColor(.green)
-                }
-            }
-        }
-        .padding(.horizontal, 18).padding(.vertical, 10)
-    }
-
-    private var bandBar: some View {
-        HStack(spacing: 0) {
-            bandPill(title: "Don't drop below", value: vm.floorBpm, color: .cyan, active: tooLow)
-            Spacer(minLength: 8)
-            bandPill(title: "Don't exceed", value: vm.ceilingBpm, color: .orange, active: tooHigh)
-        }
-    }
-
-    /// Color of the zone you're currently in (matches the in-app zone bands).
-    private var zoneTint: Color {
-        vm.currentZone >= 1 ? Zones.all[vm.currentZone - 1].color : Color(white: 0.6)
-    }
-
-    /// Color of the zone the workout's running average HR falls in.
-    private var avgTint: Color {
-        guard vm.avgBpm > 0 else { return .white }
-        let z = min(Zones.zone(forBpm: vm.avgBpm, mhr: vm.mhr), 5)
-        return z >= 1 ? Zones.all[z - 1].color : Color(white: 0.6)
-    }
-
-    /// A badge at the top showing the current zone in its real color.
-    private var zoneIndicator: some View {
-        let z = vm.currentZone
-        let name = z >= 1 ? Zones.all[z - 1].name : "Below Zone 1"
-        return HStack(spacing: 8) {
-            Circle().fill(zoneTint).frame(width: 12, height: 12)
-            Text(z >= 1 ? "Zone \(z) · \(name)" : name)
-                .font(.headline.bold()).foregroundColor(zoneTint)
-            Spacer()
-            Text(vm.bpm.map { "\($0) bpm" } ?? "-- bpm")
-                .font(.subheadline.bold().monospacedDigit()).foregroundColor(zoneTint)
-        }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 12).fill(zoneTint.opacity(0.15)))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(zoneTint.opacity(0.5), lineWidth: 1))
-    }
-
-    private func bandPill(title: String, value: Int, color: Color, active: Bool) -> some View {
-        VStack(spacing: 2) {
-            Text(title).font(.caption2).foregroundColor(.secondary)
-            Text("\(value) bpm").font(.title3.bold().monospacedDigit()).foregroundColor(color)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: 12).fill(color.opacity(active ? 0.35 : 0.10)))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(color, lineWidth: active ? 2 : 0))
-    }
-
-    private var metricsGrid: some View {
-        VStack(spacing: 16) {
-            HStack(spacing: 14) {
-                MetricCell(icon: "ruler", title: "Distance",
-                           value: String(format: "%.2f", vm.distanceMiles), unit: "mi")
-                MetricCell(icon: "flame.fill", title: "Calories (est.)",
-                           value: "~\(Int(vm.calories))", unit: "kcal")
-            }
-            HStack(spacing: 14) {
-                MetricCell(icon: "speedometer", title: "Pace",
-                           value: WorkoutViewModel.pace(vm.paceSecPerMile), unit: "min/mi")
-                MetricCell(icon: "heart.fill", title: "Heart rate",
-                           value: vm.bpm.map(String.init) ?? "--", unit: "bpm",
-                           valueColor: zoneTint)
-            }
-            HStack(spacing: 14) {
-                MetricCell(icon: "timer", title: "Duration",
-                           value: WorkoutViewModel.clock(vm.duration), unit: "")
-                MetricCell(icon: "waveform.path.ecg", title: "Avg HR",
-                           value: vm.avgBpm > 0 ? "\(vm.avgBpm)" : "--", unit: "bpm",
-                           valueColor: avgTint)
-            }
-        }
-    }
-
-    private var pager: some View {
-        VStack(spacing: 8) {
-            // Toggle instead of a swipe, so the graph can be scrolled without
-            // accidentally flipping to the other view.
-            Picker("", selection: $graphTab) {
-                Text("Live zones").tag(0)
-                Text("Time in zone").tag(1)
-            }
-            .pickerStyle(.segmented)
-
-            if graphTab == 0 {
-                ZoneGraphView(history: vm.hrHistory, mhr: vm.mhr, bpm: vm.bpm)
-                    .frame(height: 240)
-            } else {
-                TimeInZoneView(timeInZone: vm.timeInZone, currentZone: vm.currentZone)
-                    .frame(height: 240)
-            }
-        }
-    }
-
-    private var bottomBar: some View {
-        HStack {
-            controlButton(title: vm.connected ? "Connected" : "Connect",
-                          icon: vm.connected ? "antenna.radiowaves.left.and.right.circle.fill" : "antenna.radiowaves.left.and.right",
-                          color: vm.connected ? .green : .red) {
-                if vm.connected { vm.disconnectStrap() } else { vm.connect() }
-            }
-            .disabled(!vm.bluetoothReady && !vm.connected)
-
-            Spacer()
-
-            Button { if vm.active { vm.pause() } else { vm.start() } } label: {
-                ZStack {
-                    Circle().fill(Color.red).frame(width: 72, height: 72)
-                    Image(systemName: vm.active ? "pause.fill" : "play.fill")
-                        .font(.system(size: 28, weight: .bold)).foregroundColor(.white)
-                }
-            }
-
-            Spacer()
-
-            controlButton(title: "Reset", icon: "arrow.counterclockwise", color: .secondary) { vm.reset() }
-        }
-        .padding(.horizontal, 28).padding(.top, 10).padding(.bottom, 6)
-        .background(Color(white: 0.07).ignoresSafeArea(edges: .bottom))
-    }
-
-    private func controlButton(title: String, icon: String, color: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 4) {
-                Image(systemName: icon).font(.title3)
-                Text(title).font(.caption2)
-            }
-            .foregroundColor(color).frame(width: 76)
-        }
-    }
-}
-
 // MARK: - VO2 Max / max-HR test
 
 struct VO2MaxView: View {
@@ -482,13 +175,13 @@ struct VO2MaxView: View {
     private var hrMax: Int { vm.peakBpm > 0 ? vm.peakBpm : vm.mhr }
     private var vo2: Double { vm.vo2maxEstimate(usingMax: hrMax) }
 
-    @State private var mode = 1
+    @State private var mode = 0
     @AppStorage("vo2IntervalSec") private var vo2IntervalSec = 30
     @AppStorage("vo2Rounds") private var vo2Rounds = 5
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            ZA.ink.ignoresSafeArea()
             ScrollView {
                 VStack(spacing: 18) {
                     Picker("", selection: $mode) {
@@ -498,6 +191,7 @@ struct VO2MaxView: View {
                         Text("Recovery").tag(3)
                     }
                     .pickerStyle(.segmented)
+                    .disabled(vm.restingTesting || vm.ownzoneTesting || vm.intervalActive)
 
                     switch mode {
                     case 0: restingContent
@@ -547,21 +241,21 @@ struct VO2MaxView: View {
             Text("Stage \(vm.ownzoneStageIndex + 1) of \(WorkoutViewModel.ownzoneStages.count)")
                 .font(.caption).foregroundColor(.secondary)
             Text(vm.ownzoneStageLabel.uppercased())
-                .font(.system(size: 30, weight: .heavy)).foregroundColor(.red)
+                .font(.system(size: 30, weight: .heavy)).foregroundColor(ZA.lime)
             Text("\(WorkoutViewModel.clock(TimeInterval(vm.ownzoneStageRemaining))) left" +
                  (vm.ownzoneNextStageLabel.map { " · next: \($0)" } ?? " · final stage"))
                 .font(.caption).foregroundColor(.secondary)
 
             // Per-stage progress
             ProgressView(value: Double(vm.ownzoneStageSeconds - vm.ownzoneStageRemaining),
-                         total: Double(vm.ownzoneStageSeconds)).tint(.red)
+                         total: Double(vm.ownzoneStageSeconds)).tint(ZA.lime)
 
             // Stage segments
             HStack(spacing: 4) {
                 ForEach(0..<WorkoutViewModel.ownzoneStages.count, id: \.self) { i in
                     RoundedRectangle(cornerRadius: 3)
-                        .fill(i < vm.ownzoneStageIndex ? Color.red.opacity(0.5)
-                              : (i == vm.ownzoneStageIndex ? Color.red : Color.white.opacity(0.15)))
+                        .fill(i < vm.ownzoneStageIndex ? ZA.lime.opacity(0.5)
+                              : (i == vm.ownzoneStageIndex ? ZA.lime : Color.white.opacity(0.15)))
                         .frame(height: 8)
                 }
             }
@@ -597,13 +291,13 @@ struct VO2MaxView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(12)
-            .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.05)))
+            .background(RoundedRectangle(cornerRadius: 12).fill(ZA.panel))
 
             Button { vm.startOwnzoneTest() } label: {
                 Label(vm.connected ? "Start guided test" : "Connect strap to start",
                       systemImage: "play.fill").frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent).tint(.red).disabled(!vm.connected)
+            .buttonStyle(.borderedProminent).tint(ZA.lime).foregroundColor(ZA.ink).disabled(!vm.connected)
 
             if vm.ownzoneThresholdHR > 0 {
                 VStack(spacing: 8) {
@@ -643,7 +337,7 @@ struct VO2MaxView: View {
                     Label("Connect strap", systemImage: "antenna.radiowaves.left.and.right")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent).tint(.red).disabled(!vm.bluetoothReady)
+                .buttonStyle(.borderedProminent).tint(ZA.lime).foregroundColor(ZA.ink).disabled(!vm.bluetoothReady)
             }
         }
     }
@@ -660,7 +354,7 @@ struct VO2MaxView: View {
                     Label("Connect strap", systemImage: "antenna.radiowaves.left.and.right")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent).tint(.red)
+                .buttonStyle(.borderedProminent).tint(ZA.lime).foregroundColor(ZA.ink)
                 .disabled(!vm.bluetoothReady)
             }
         }
@@ -676,12 +370,12 @@ struct VO2MaxView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             VStack(spacing: 6) {
-                Image(systemName: "bed.double.fill").font(.title2).foregroundColor(.red)
+                Image(systemName: "bed.double.fill").font(.title2).foregroundColor(ZA.lime)
                 Text("Lay down, relax, and breathe normally for the full 5 minutes.")
                     .font(.subheadline).multilineTextAlignment(.center)
             }
             .frame(maxWidth: .infinity).padding(14)
-            .background(RoundedRectangle(cornerRadius: 14).fill(Color.white.opacity(0.05)))
+            .background(RoundedRectangle(cornerRadius: 14).fill(ZA.panel))
 
             HStack(spacing: 14) {
                 bigStat(title: "Current", value: vm.bpm.map(String.init) ?? "--",
@@ -695,7 +389,7 @@ struct VO2MaxView: View {
                     Text("Time remaining").font(.caption).foregroundColor(.secondary)
                     Text(WorkoutViewModel.clock(TimeInterval(vm.restingRemaining)))
                         .font(.system(size: 44, weight: .bold, design: .rounded)).monospacedDigit()
-                    ProgressView(value: Double(300 - vm.restingRemaining), total: 300).tint(.red)
+                    ProgressView(value: Double(300 - vm.restingRemaining), total: 300).tint(ZA.lime)
                 }
                 Button(role: .destructive) { vm.cancelRestingTest() } label: {
                     Label("Cancel test", systemImage: "stop.circle").frame(maxWidth: .infinity)
@@ -708,7 +402,7 @@ struct VO2MaxView: View {
                     Label(vm.connected ? "Start 5-minute test" : "Connect strap to start",
                           systemImage: "play.fill").frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent).tint(.red)
+                .buttonStyle(.borderedProminent).tint(ZA.lime).foregroundColor(ZA.ink)
                 .disabled(!vm.connected)
 
                 if vm.restingResult > 0 {
@@ -727,7 +421,7 @@ struct VO2MaxView: View {
 
             connectionControls
 
-            Text("Your resting HR feeds the VO₂ Max estimate on the Max Test tab.")
+            Text("Your resting HR feeds the VO₂ Max estimate under Tests → Advanced → Max.")
                 .font(.caption2).foregroundColor(.secondary)
         }
     }
@@ -762,7 +456,7 @@ struct VO2MaxView: View {
                     .font(.caption2).foregroundColor(.secondary)
             }
             .frame(maxWidth: .infinity).padding(.vertical, 18)
-            .background(RoundedRectangle(cornerRadius: 16).fill(Color.white.opacity(0.05)))
+            .background(RoundedRectangle(cornerRadius: 16).fill(ZA.panel))
 
             Stepper("Resting HR: \(restingHR) bpm", value: $restingHR, in: 30...110)
                 .padding(.horizontal, 4)
@@ -774,7 +468,7 @@ struct VO2MaxView: View {
                       systemImage: "lock.fill")
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent).tint(.red).disabled(vm.peakBpm == 0)
+            .buttonStyle(.borderedProminent).tint(ZA.lime).foregroundColor(ZA.ink).disabled(vm.peakBpm == 0)
 
             if useMeasuredMax && measuredMax > 0 {
                 Text("✓ Zones now use your measured Max HR of \(measuredMax) bpm.")
@@ -817,7 +511,7 @@ struct VO2MaxView: View {
                 HStack {
                     Text("Hard interval").font(.subheadline)
                     Spacer()
-                    Text(intervalText).font(.title3.bold().monospacedDigit()).foregroundColor(.red)
+                    Text(intervalText).font(.title3.bold().monospacedDigit()).foregroundColor(ZA.lime)
                 }
                 Stepper("Adjust by 30s", value: $vo2IntervalSec, in: 30...900, step: 30)
             }
@@ -863,7 +557,7 @@ struct VO2MaxView: View {
                         vm.startIntervals(work: vo2IntervalSec, rounds: vo2Rounds)
                     } label: {
                         Label("Start VO₂ intervals", systemImage: "play.fill").frame(maxWidth: .infinity)
-                    }.buttonStyle(.borderedProminent).tint(.red)
+                    }.buttonStyle(.borderedProminent).tint(ZA.lime).foregroundColor(ZA.ink)
                     .disabled(!vm.connected)
                 }
             }
@@ -911,7 +605,7 @@ struct VO2MaxView: View {
                     Text("Stay still — measuring").font(.caption).foregroundColor(.secondary)
                     Text(WorkoutViewModel.clock(TimeInterval(vm.recoveryRemaining)))
                         .font(.system(size: 40, weight: .bold, design: .rounded)).monospacedDigit()
-                    ProgressView(value: Double(60 - vm.recoveryRemaining), total: 60).tint(.red)
+                    ProgressView(value: Double(60 - vm.recoveryRemaining), total: 60).tint(ZA.lime)
                     Text("Now: \(vm.bpm.map(String.init) ?? "--") bpm").font(.caption)
                 }
                 Button(role: .destructive) { vm.cancelRecoveryTest() } label: {
@@ -923,7 +617,7 @@ struct VO2MaxView: View {
                     Label(vm.connected ? "Start (I just stopped)" : "Connect strap to start",
                           systemImage: "play.fill").frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent).tint(.red)
+                .buttonStyle(.borderedProminent).tint(ZA.lime).foregroundColor(ZA.ink)
                 .disabled(!vm.connected || (vm.bpm ?? 0) == 0)
                 if vm.recoveryResult > 0 {
                     Text("Your heart dropped \(vm.recoveryResult) bpm in the first minute.")
@@ -944,12 +638,12 @@ struct VO2MaxView: View {
 
     private func guideCard<Content: View>(title: String, icon: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label(title, systemImage: icon).font(.headline).foregroundColor(.red)
+            Label(title, systemImage: icon).font(.headline).foregroundColor(ZA.lime)
             content().font(.subheadline)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Color.white.opacity(0.05)))
+        .background(RoundedRectangle(cornerRadius: 14).fill(ZA.panel))
     }
 
     private func bigStat(title: String, value: String, unit: String, color: Color) -> some View {
@@ -960,7 +654,7 @@ struct VO2MaxView: View {
             Text(unit).font(.caption2).foregroundColor(.secondary)
         }
         .frame(maxWidth: .infinity).padding(.vertical, 14)
-        .background(RoundedRectangle(cornerRadius: 16).fill(Color.white.opacity(0.05)))
+        .background(RoundedRectangle(cornerRadius: 16).fill(ZA.panel))
     }
 }
 
@@ -987,10 +681,11 @@ struct SettingsView: View {
     @Binding var useMeasuredMax: Bool
     @Binding var measuredMax: Int
 
+    @AppStorage("za.profileReviewed") private var reviewed = false
     @State private var showNotifDenied = false
     @State private var exportItems: ExportItems?
     @State private var showCompat = false
-    @State private var showZoneChart = true
+    @State private var showZoneChart = false
     @State private var showIslandTest = false
     @State private var islandTestMsg = ""
     @State private var showImporter = false
@@ -1084,7 +779,11 @@ struct SettingsView: View {
     var body: some View {
         NavigationView {
             Form {
-                Section("You") {
+                Section("Your profile") {
+                    if !reviewed {
+                        Text("Check the values below. Your age and profile inform cardio estimates. You can train without entering measurements.")
+                            .font(.subheadline).foregroundColor(ZA.muted)
+                    }
                     intRow("Age", value: $age, unit: "yrs")
                     Picker("Sex", selection: $isMale) {
                         Text("Male").tag(true); Text("Female").tag(false)
@@ -1100,7 +799,13 @@ struct SettingsView: View {
                     }
                     intRow("Height", value: $heightIn, unit: "in")
                     intRow("Resting HR", value: $restingHR, unit: "bpm")
+                    if !reviewed {
+                        Button("Confirm profile") { reviewed = true }
+                            .disabled(age <= 0 || weightLbs <= 0 || heightIn <= 0)
+                    }
                 }
+
+                RoutineSettings()
 
                 Section {
                     Toggle("Use measured Max HR", isOn: $useMeasuredMax)
@@ -1115,7 +820,7 @@ struct SettingsView: View {
                 } footer: {
                     Text(vm.usingMeasuredMax
                          ? "Using your measured Max HR of \(vm.mhr) bpm — every zone above updates live as you change it."
-                         : "Formula: 220 − \(age) = \(vm.mhr) bpm. Turn on the toggle (or lock a value from the VO₂ Max tab) to use a measured max instead. The zones above update live as Max HR changes.")
+                         : "Formula: 220 − \(age) = \(vm.mhr) bpm. Turn on the toggle (or lock a value from Tests → Advanced) to use a measured max instead. The zones above update live as Max HR changes.")
                 }
 
                 Section {
@@ -1184,12 +889,12 @@ struct SettingsView: View {
                         let urls = ZoneExport.generate(vm: vm, store: store)
                         if !urls.isEmpty { exportItems = ExportItems(urls: urls) }
                     } label: {
-                        Label("Export all data", systemImage: "square.and.arrow.up")
+                        Label("Export cardio data", systemImage: "square.and.arrow.up")
                     }
                     Button {
                         showImporter = true
                     } label: {
-                        Label("Import all data (restore backup)", systemImage: "square.and.arrow.down")
+                        Label("Import cardio backup", systemImage: "square.and.arrow.down")
                     }
                     .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json]) { result in
                         switch result {
@@ -1201,7 +906,7 @@ struct SettingsView: View {
                                 let added = store.mergeImported(backup)
                                 importMsg = "Restored \(added.workouts) workouts and \(added.measurements) measurements. Entries already on this phone were skipped."
                             } else {
-                                importMsg = "Couldn't read that file. Pick the ZoneAlert-Backup.json saved by a previous “Export all data”."
+                                importMsg = "Couldn't read that file. Pick the ZoneAlert-Backup.json saved by a previous “Export cardio data”."
                             }
                             showImportResult = true
                         case .failure:
@@ -1244,7 +949,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Data")
                 } footer: {
-                    Text("Export includes the PDF report, threshold CSVs, and ZoneAlert-Backup.json — save that backup file before deleting the app, then use “Import all data” after a fresh install to bring your whole history back. “Save workouts to Apple Health” needs a signed build (App Store/TestFlight); the Shortcut route works on this sideloaded build — hitting Finish briefly opens Shortcuts, logs the workout to Health, and returns.")
+                    Text("The backup includes cardio records, measurements and weight history. Strength logs, walk tests and shopping checkmarks stay on this device and aren’t included. Use the signed app for Apple Health or use the Shortcut option.")
                 }
 
                 Section("About") {
@@ -1317,6 +1022,8 @@ struct SettingsView: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(ZA.ink)
             .navigationTitle("Settings")
             .onAppear { vm.refreshNotifStatus() }
             .alert("Turn on notifications", isPresented: $showNotifDenied) {
@@ -1557,11 +1264,11 @@ struct ProgressTabView: View {
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            ZA.ink.ignoresSafeArea()
             ScrollView {
                 VStack(spacing: 16) {
                     HStack {
-                        Text("Progress").font(.title2.bold())
+                        Text("Progress").font(.system(.largeTitle, design: .rounded).bold())
                         Spacer()
                         Button { showAdd = true } label: {
                             Label("Add", systemImage: "plus.circle.fill")
@@ -1570,6 +1277,9 @@ struct ProgressTabView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
 
+                    LiftHistory()
+
+                    Text("Cardio").font(.title2.bold()).frame(maxWidth: .infinity, alignment: .leading)
                     DayReviewView(store: store)
 
                     HStack(spacing: 14) {
@@ -1600,7 +1310,7 @@ struct ProgressTabView: View {
                     }
 
                     if store.records.isEmpty {
-                        Text("No workouts saved yet. Finish a workout (tap Finish on the Workout tab) and it'll show up here.")
+                        Text("Tap Finish in Cardio to save your first session here.")
                             .font(.caption).foregroundColor(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
                     } else {
@@ -1624,7 +1334,7 @@ struct ProgressTabView: View {
 
     private func totalsCard(title: String, t: ProgressTotals) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.subheadline.bold()).foregroundColor(.red)
+            Text(title).font(.subheadline.bold()).foregroundColor(ZA.lime)
             row("Workouts", "\(t.count)")
             row("Time", WorkoutViewModel.clock(t.duration))
             row("Distance", String(format: "%.2f mi", t.miles))
@@ -1632,7 +1342,7 @@ struct ProgressTabView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Color.white.opacity(0.05)))
+        .background(RoundedRectangle(cornerRadius: 14).fill(ZA.panel))
     }
 
     private func row(_ k: String, _ v: String) -> some View {
@@ -1655,7 +1365,7 @@ struct ProgressTabView: View {
                         Text(d.minutes > 0 ? "\(Int(d.minutes))" : "")
                             .font(.caption2).foregroundColor(.secondary)
                         RoundedRectangle(cornerRadius: 4)
-                            .fill(Color.red.opacity(d.minutes > 0 ? 0.9 : 0.25))
+                            .fill(ZA.lime.opacity(d.minutes > 0 ? 0.9 : 0.25))
                             .frame(height: max(4, CGFloat(d.minutes / maxV) * 110))
                         Text(d.label).font(.caption2).foregroundColor(.secondary)
                     }
@@ -1665,7 +1375,7 @@ struct ProgressTabView: View {
             .frame(height: 150)
         }
         .padding(14)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Color.white.opacity(0.05)))
+        .background(RoundedRectangle(cornerRadius: 14).fill(ZA.panel))
     }
 
 }
@@ -1716,7 +1426,7 @@ struct TrendChart: View {
             .frame(height: 90)
         }
         .padding(14)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Color.white.opacity(0.05)))
+        .background(RoundedRectangle(cornerRadius: 14).fill(ZA.panel))
     }
 }
 

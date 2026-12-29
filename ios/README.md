@@ -8,7 +8,33 @@ This is the thing a web app *can't* do on iPhone: it keeps reading your strap wh
 work/do other things, and fires a notification (sound + banner) the moment your heart
 rate falls out of zone.
 
-## Workout dashboard
+## Today
+Open **Today** to see the current session. Tap a date to preview another day this week.
+The week button shows the full schedule and controls for rest time, cardio duration,
+meal visibility and training week. **Change** swaps an unstarted session for another
+focus or a rest day. The Monday–Sunday schedule is glutes, upper body, light glutes,
+abs, glutes, abs and rest. There is no scheduled cardio on Wednesday or Sunday.
+
+**Start workout** guides a five-minute warm-up and one set at a time. Check the
+start and finish drawings, adjust the rep count, optionally enter weight in pounds,
+and tap **Log set**. Switch exercises if equipment is busy. Rest defaults to 90
+seconds. **Close** preserves logged sets on the device. **Undo** removes the most
+recent set while the guide is open. **Progress** lists strength history separately
+from cardio. The strength log is local and is outside the cardio backup and Apple Health.
+
+Week one uses one set per exercise. Repeat a week as needed. Starting in week two,
+the plan adds sets except on light days and for hip abduction. After week four the
+training load stays at week four while menus cycle. Suggested cardio starts at 15
+minutes and rises by five minutes per week up to 30. Cardio opened from Today lets
+you choose equipment before setting the timer goal. Confirm your own profile in
+**Settings** before relying on estimates. Use **Tests → Walk Test** for guided
+pace checks or **Tests → Advanced** for the other assessments.
+
+**Meals & groceries** includes a four-week example menu with portions and a shopping
+checklist. Change portions and ingredients for your needs. Hide it in the week menu
+to focus on training.
+
+## Cardio dashboard
 A Polar-style live dashboard shows:
 - **Heart rate**, **live HR-zone graph**, and **time-in-zone** breakdown — from the strap.
 - **Distance** and **Pace** — from the iPhone's GPS (a chest strap has no GPS).
@@ -21,7 +47,7 @@ A Polar-style live dashboard shows:
 Set your age, sex, weight and target zone in **Settings (gear icon)**.
 
 ## Walk Test
-Open **Walk Test** and optionally connect a Bluetooth heart-rate strap. Tap **Begin walk**.
+Open **Tests → Walk Test** and optionally connect a Bluetooth heart-rate strap. Tap **Begin walk**.
 Set the treadmill yourself, then tap **Start 5 minutes** for each step. Walk at 2.0 mph
 on the flat to warm up, then at 2.5 mph at 0%, 1%, 2% and 3% incline. Finish at
 2.0 mph on the flat. Allow extra time for setup and check-ins. The app pauses the timer
