@@ -84,6 +84,11 @@ final class HeartZonesTests: XCTestCase {
         XCTAssertEqual(ledger.totals[2], 2.5)
     }
 
+    func testDailyMeanExcludesUntrackedExercise() {
+        XCTAssertEqual(HeartSummary.average([(0,1800), (140,60), (120,180)]), 125)
+        XCTAssertEqual(HeartSummary.average([(0,60), (130,0)]), 0)
+    }
+
     func testRestingDays() {
         let day = Date(timeIntervalSince1970: 1700000000)
         let yesterday = day.addingTimeInterval(-86400)

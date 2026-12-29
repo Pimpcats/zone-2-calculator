@@ -45,7 +45,7 @@ struct WorkoutView: View {
     private var alertTitle: String {
         if vm.usingManualBand { return "Custom alert" }
         if vm.usingAdaptiveBand { return "Adaptive alert" }
-        return vm.useHRR ? "HR reserve alert" : "Alert range"
+        return vm.validReserve ? "HR reserve alert" : "Alert range"
     }
     private var low: Bool { vm.active && (liveBPM ?? Int.max) < vm.floorBpm }
     private var high: Bool { vm.active && (liveBPM ?? 0) > vm.ceilingBpm }
@@ -134,7 +134,7 @@ struct WorkoutView: View {
                 Label(alertTitle, systemImage: "heart.text.square")
                     .foregroundColor(ZA.muted)
                 Spacer()
-                Text("\(vm.floorBpm)–\(vm.ceilingBpm) bpm")
+                Text(vm.zones.label(vm.targetZone) + " bpm")
                     .fontWeight(.bold).monospacedDigit().foregroundColor(targetTint)
             }.font(.subheadline)
         }
@@ -328,7 +328,7 @@ struct WorkoutView: View {
                 TimeInZoneView(timeInZone: vm.timeInZone, currentZone: activeZone, zones: vm.zones)
             }
             if vm.usingManualBand || vm.usingAdaptiveBand || vm.useHRR {
-                Text("Bars use % of max HR. Alerts use the range above.")
+                Text("\(vm.zoneMethod) · Alerts and bars use the same boundaries.")
                     .font(.caption).foregroundColor(ZA.muted)
             }
             if !strap.connected {

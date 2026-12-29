@@ -231,13 +231,11 @@ final class WorkoutStore: ObservableObject {
         return arr
     }
 
-    /// Duration-weighted average HR and peak HR for a day.
+    /// Weight by tracked time so sessions without a strap cannot pull the mean down.
     func hrSummary(on day: Date) -> (avg: Int, peak: Int) {
         let recs = records(on: day)
         guard !recs.isEmpty else { return (0, 0) }
-        let totalDur = recs.reduce(0) { $0 + $1.duration }
-        let weighted = recs.reduce(0.0) { $0 + Double($1.avgBpm) * $1.duration }
-        let avg = totalDur > 0 ? Int(weighted / totalDur) : 0
+        let avg = HeartSummary.average(recs.map { ($0.avgBpm, $0.hrTrackedSeconds ?? $0.duration) })
         return (avg, recs.map { $0.peakBpm }.max() ?? 0)
     }
 

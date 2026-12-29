@@ -81,7 +81,7 @@ final class WorkoutViewModel: ObservableObject {
     // 5-minute resting-HR test
     @Published var restingTesting = false
     @Published var restingRemaining = 0      // seconds left
-    @Published var restingLow = 0            // lowest HR seen during the test
+    @Published var restingLow = 0            // best stable minute after settling
     @Published var restingResult = 0         // final resting HR after the test
     private var restingTimer: Timer?
     private let restingTestLength = 300
@@ -325,7 +325,7 @@ final class WorkoutViewModel: ObservableObject {
         self.age = min(120, max(1, age))
         self.isMale = isMale
         self.weightKg = weightKg
-        self.restingHR = max(30, restingHR)
+        self.restingHR = min(250, max(30, restingHR))
         self.bandZone = bandZone
         self.mhrOverride = mhrOverride.flatMap { (50...250).contains($0) ? $0 : nil }
         self.manualFloor = manualFloor
@@ -449,7 +449,6 @@ final class WorkoutViewModel: ObservableObject {
         calories = 0
         indoorDistMiles = 0
         lastIndoorDuration = 0
-        ledger.interrupt()
         ledger = ZoneLedger()
         sessionPeak = SustainedPeak()
         hrHistory = []

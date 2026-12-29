@@ -313,7 +313,7 @@ struct VO2MaxView: View {
                 }
             } else if vm.ownzoneNotReached {
                 VStack(alignment: .leading, spacing: 6) {
-                    Label("Threshold not reached", systemImage: "exclamationmark.triangle.fill")
+                    Label("No reliable estimate", systemImage: "exclamationmark.triangle.fill")
                         .font(.headline).foregroundColor(.orange)
                     Text("No reliable crossing was detected. Check strap contact and keep your usual range. You can also use the Walk Test.")
                         .font(.caption).foregroundColor(.secondary)
@@ -463,13 +463,13 @@ struct VO2MaxView: View {
                 .padding(.horizontal, 4)
 
             Button {
-                if vm.observedPeak > restingHR + 15 { measuredMax = vm.observedPeak; useMeasuredMax = true }
+                if vm.observedPeak >= 50 && vm.observedPeak > vm.restingHR + 15 { measuredMax = vm.observedPeak; useMeasuredMax = true }
             } label: {
                 Label(vm.observedPeak > 0 ? "Confirm \(vm.observedPeak) bpm as my Max HR" : "No peak captured yet",
                       systemImage: "lock.fill")
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent).tint(ZA.lime).foregroundColor(ZA.ink).disabled(vm.observedPeak <= restingHR + 15)
+            .buttonStyle(.borderedProminent).tint(ZA.lime).foregroundColor(ZA.ink).disabled(vm.observedPeak < 50 || vm.observedPeak <= vm.restingHR + 15)
 
             if useMeasuredMax && measuredMax > 0 {
                 Text("✓ Zones now use your measured Max HR of \(measuredMax) bpm.")
@@ -508,7 +508,7 @@ struct VO2MaxView: View {
     private var intervalWorkoutCard: some View {
         guideCard(title: "VO₂ intervals", icon: "stopwatch.fill") {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Go hard (Zone 4–5, \(vm.zones.lower(4))–\(vm.mhr) bpm) for the interval below, then ease off and let your heart rate fall back to Zone 2 (≤ \(vm.zone2Ceiling) bpm). If you recover within the interval time, you're ready to add 30 seconds.")
+                Text("Use a controlled effort. Ease off and recover to \(vm.zone2Ceiling) bpm or below.")
                 HStack {
                     Text("Hard interval").font(.subheadline)
                     Spacer()
@@ -975,7 +975,7 @@ struct SettingsView: View {
                     HStack {
                         Text("Stay between").foregroundColor(.secondary)
                         Spacer()
-                        Text("\(vm.floorBpm)–\(vm.ceilingBpm) bpm").bold()
+                        Text(vm.zones.label(vm.targetZone) + " bpm").bold()
                     }
                     HStack {
                         Text("Notifications").foregroundColor(.secondary)

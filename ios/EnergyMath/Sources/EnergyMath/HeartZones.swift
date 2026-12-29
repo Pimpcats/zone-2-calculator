@@ -135,3 +135,16 @@ struct RRWindow {
         return true
     }
 }
+
+enum HeartSummary {
+    static func average(_ sessions: [(Int, Double)]) -> Int {
+        var weighted = 0.0
+        var seconds = 0.0
+        for (bpm, duration) in sessions where HRAccumulator.validBpm.contains(bpm) && duration.isFinite && duration > 0 {
+            weighted += Double(bpm) * duration
+            seconds += duration
+        }
+        guard seconds > 0, weighted.isFinite else { return 0 }
+        return Int((weighted / seconds).rounded())
+    }
+}

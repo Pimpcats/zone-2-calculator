@@ -1,7 +1,7 @@
 import Foundation
 
 /// One continuous spell at the current intensity. This does not rewrite the
-/// workout's accumulated zone totals, which can include short interpolated gaps.
+/// workout’s accumulated zone totals. Neither counter credits interpolated gaps.
 struct LiveZoneRun {
     private(set) var zone: Int?
     private(set) var seconds: TimeInterval = 0
