@@ -93,7 +93,9 @@ jobs:
           fi
           echo "KEY_PATH=$KEY_PATH" >> "$GITHUB_ENV"
 
-      - name: Archive (signed)
+      # A new hosted Mac has no development keychain. Creating a new Apple
+      # Development certificate on each run exhausts the team's certificate quota.
+      - name: Archive for cloud distribution
         if: steps.guard.outputs.skip == 'false'
         working-directory: ios
         run: |
@@ -104,16 +106,21 @@ jobs:
             -configuration Release \
             -destination 'generic/platform=iOS' \
             -archivePath "$RUNNER_TEMP/ZoneAlert.xcarchive" \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath "$KEY_PATH" \
-            -authenticationKeyID "$ASC_KEY_ID" \
-            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
             DEVELOPMENT_TEAM="$TEAM_ID" \
             CODE_SIGN_STYLE=Automatic \
             MARKETING_VERSION="$VERSION" \
             CURRENT_PROJECT_VERSION="$BUILD"
 
-      - name: Upload to TestFlight
+          # Xcode's cloud export reads capabilities from the archive's
+          # signature. Preserve HealthKit, signing the nested extension first.
+          APP="$RUNNER_TEMP/ZoneAlert.xcarchive/Products/Applications/ZoneAlert.app"
+          codesign --force --sign - "$APP/PlugIns/ZoneAlertWidget.appex"
+          codesign --force --sign - --entitlements ZoneAlert/ZoneAlert.entitlements "$APP"
+
+      - name: Cloud sign app and widget for TestFlight
         if: steps.guard.outputs.skip == 'false'
         run: |
           set -o pipefail
@@ -123,7 +130,7 @@ jobs:
           <plist version="1.0">
           <dict>
             <key>method</key><string>app-store-connect</string>
-            <key>destination</key><string>upload</string>
+            <key>destination</key><string>export</string>
             <key>teamID</key><string>${TEAM_ID}</string>
             <key>signingStyle</key><string>automatic</string>
             <key>manageAppVersionAndBuildNumber</key><false/>
@@ -138,6 +145,35 @@ jobs:
             -authenticationKeyPath "$KEY_PATH" \
             -authenticationKeyID "$ASC_KEY_ID" \
             -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+      - name: Verify distribution signatures and HealthKit before uploading
+        if: steps.guard.outputs.skip == 'false'
+        run: |
+          set -euo pipefail
+          packages=("$RUNNER_TEMP"/export/*.ipa)
+          test "${#packages[@]}" -eq 1
+          IPA="${packages[0]}"
+          ditto -x -k "$IPA" "$RUNNER_TEMP/verify"
+          APP="$RUNNER_TEMP/verify/Payload/ZoneAlert.app"
+          WIDGET="$APP/PlugIns/ZoneAlertWidget.appex"
+          codesign --verify --deep --strict "$APP"
+          for bundle in "$APP" "$WIDGET"; do
+            codesign -d --entitlements - "$bundle" > "$RUNNER_TEMP/entitlements.plist"
+            ID=$(plutil -extract CFBundleIdentifier raw "$bundle/Info.plist")
+            test "$(/usr/libexec/PlistBuddy -c 'Print :application-identifier' "$RUNNER_TEMP/entitlements.plist")" = "$TEAM_ID.$ID"
+            test "$(plutil -extract CFBundleVersion raw "$bundle/Info.plist")" = "$BUILD"
+            test "$(plutil -extract CFBundleShortVersionString raw "$bundle/Info.plist")" = "$VERSION"
+            if [ "$bundle" = "$APP" ]; then
+              test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.healthkit' "$RUNNER_TEMP/entitlements.plist")" = true
+            fi
+          done
+          echo "::notice::Verified app and widget signatures, build versions and HealthKit entitlement."
+          echo "IPA=$IPA" >> "$GITHUB_ENV"
+
+      - name: Upload to TestFlight
+        if: steps.guard.outputs.skip == 'false'
+        run: |
+          API_PRIVATE_KEYS_DIR="$RUNNER_TEMP" xcrun altool --upload-app -t ios -f "$IPA" \
+            --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
           echo "::notice::Uploaded Zone Alert $VERSION (build $BUILD) to App Store Connect. It appears in TestFlight after Apple finishes processing (usually 10-30 minutes)."
 
       - name: Remove API key
