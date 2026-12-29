@@ -156,16 +156,18 @@ jobs:
           APP="$RUNNER_TEMP/verify/Payload/ZoneAlert.app"
           WIDGET="$APP/PlugIns/ZoneAlertWidget.appex"
           codesign --verify --deep --strict "$APP"
-          for bundle in "$APP" "$WIDGET"; do
-            codesign -d --entitlements - "$bundle" > "$RUNNER_TEMP/entitlements.plist"
-            ID=$(plutil -extract CFBundleIdentifier raw "$bundle/Info.plist")
-            test "$(/usr/libexec/PlistBuddy -c 'Print :application-identifier' "$RUNNER_TEMP/entitlements.plist")" = "$TEAM_ID.$ID"
-            test "$(plutil -extract CFBundleVersion raw "$bundle/Info.plist")" = "$BUILD"
-            test "$(plutil -extract CFBundleShortVersionString raw "$bundle/Info.plist")" = "$VERSION"
-            if [ "$bundle" = "$APP" ]; then
-              test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.healthkit' "$RUNNER_TEMP/entitlements.plist")" = true
-            fi
-          done
+          python3 - "$APP" "$WIDGET" <<'PY'
+          import os, pathlib, plistlib, subprocess, sys
+          for bundle, expected in zip(sys.argv[1:], ['com.pimpcats.zonealert', 'com.pimpcats.zonealert.widget']):
+              info = plistlib.loads((pathlib.Path(bundle) / 'Info.plist').read_bytes())
+              ent = plistlib.loads(subprocess.check_output(['codesign','-d','--entitlements','-','--xml',bundle]))
+              if info['CFBundleIdentifier'] != expected or ent.get('application-identifier') != os.environ['TEAM_ID'] + '.' + expected:
+                  sys.exit('::error::Distribution bundle ID or team mismatch on ' + expected)
+              if info['CFBundleVersion'] != os.environ['BUILD'] or info['CFBundleShortVersionString'] != os.environ['VERSION']:
+                  sys.exit('::error::Unexpected build or marketing version in ' + expected)
+              if bundle == sys.argv[1] and ent.get('com.apple.developer.healthkit') is not True:
+                  sys.exit('::error::The signed app is missing the HealthKit entitlement.')
+          PY
           echo "::notice::Verified app and widget signatures, build versions and HealthKit entitlement."
           echo "IPA=$IPA" >> "$GITHUB_ENV"
 
