@@ -1,0 +1,58 @@
+name: Distribute TestFlight beta
+
+# A second build can finish while the first one is still in review. Retry
+# deferred builds without re-uploading, withdrawing reviews, or using macOS.
+on:
+  workflow_run:
+    workflows: [TestFlight]
+    branches: [main]
+    types: [completed]
+  schedule:
+    - cron: '13,43 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/testflight-external.yml'
+      - '.github/testflight/**'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: zone-alert-external-beta
+  cancel-in-progress: false
+
+jobs:
+  distribute:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+        (github.event.workflow_run.conclusion == 'success' &&
+         github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: main
+      - name: Test distribution rules
+        run: node --test .github/testflight/distribute.test.mjs
+      - name: List successful main uploads from the signing workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          since=$(date -u -d '91 days ago' +%F)
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/testflight.yml/runs?branch=main&status=success&per_page=100&created=%3E%3D$since" \
+            --jq '.workflow_runs[] | select(.head_repository.full_name == .repository.full_name) | "\(.run_number).\(.run_attempt)"' > "$RUNNER_TEMP/uploads"
+          test -s "$RUNNER_TEMP/uploads"
+      - name: Assign eligible builds, notify testers and request any required beta review
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          UPLOADED_RUN: ${{ github.event.workflow_run.run_number }}
+          UPLOADED_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: node .github/testflight/distribute.mjs "$RUNNER_TEMP/uploads"
