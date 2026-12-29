@@ -106,7 +106,7 @@ export async function distribute(api, uploads, builds) {
   const capped = builds.filter(b => b.submitted >= Date.now()-86400000).length >= 6;
   if (busy) log('Build ' + busy.number + ' is already in Apple review. Keeping that submission intact.');
   if (capped) log('Daily beta submission limit reached. Rechecking on schedule.');
-  let defer = Boolean(busy) || capped;
+  const defer = Boolean(busy) || capped;
   for (const b of builds) {
     if (!uploads.has(b.number) || b.internal || b.processing !== 'VALID' || !b.detailId) continue;
     if (b.review === 'REJECTED' || b.state === 'BETA_REJECTED' || b.state === 'EXPIRED') {
@@ -121,10 +121,6 @@ export async function distribute(api, uploads, builds) {
       log('Build ' + b.number + ' is ' + (b.state || 'processing') + '. No changes.');
       continue;
     }
-    if (!ready && defer) {
-      log('Queued ' + b.number + ' for the next available review slot.');
-      continue;
-    }
     if (ready && b.assigned && b.notify) continue;
     if (!ready) await addNotes(api, b.id);
     if (!b.notify) {
@@ -132,25 +128,31 @@ export async function distribute(api, uploads, builds) {
         type: 'buildBetaDetails', id: b.detailId, attributes: {autoNotifyEnabled: true}
       });
     }
+    // Prepare the new build while the previous one is waiting. Do not add the
+    // group until a slot opens, since Apple may submit it automatically.
+    if (!ready && defer) {
+      log('Prepared ' + b.number + ' and queued it for the next available review slot.');
+      break;
+    }
     if (!b.assigned) {
       await api('/v1/builds/' + b.id + '/relationships/betaGroups', 'POST',
         [{type: 'betaGroups', id: GROUP}]);
       log('Assigned ' + b.number + ' to Zone Alert Beta with auto-notify enabled.');
     }
     if (ready) continue;
-    defer = true;
     // Linking a group can start the review automatically. Recheck before POST.
     const latest = await listBuilds(api);
     const active = latest.find(x => x.id === b.id);
     if (!active?.assigned || !active.notify) {
       log('Waiting for group and notification changes to propagate.');
-      continue;
+      break;
     }
-    if (latest.some(inReview) || cleared(active) || active.state !== 'READY_FOR_BETA_SUBMISSION') continue;
+    if (latest.some(inReview) || cleared(active) || active.state !== 'READY_FOR_BETA_SUBMISSION') break;
     await api('/v1/betaAppReviewSubmissions', 'POST', {
       type: 'betaAppReviewSubmissions', relationships: {build: {data: {type: 'builds', id: b.id}}}
     });
     log('Requested external TestFlight review for ' + b.number + '.');
+    break;
   }
 }
 

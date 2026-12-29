@@ -36,7 +36,7 @@ Wednesday defaults to **Home glutes** every week. Existing logs, changes and wee
 [16:16 workout](https://www.youtube.com/watch?v=Ca0vcRmKToc) with 13 minutes of movement and 1:50 of rests
 and side changes. Spoken cues can be muted. The timer works offline, logs each completed
 set and pauses when you leave. Edit the saved seconds in Today. The 3 bridge rows run back to back.
-**Play video** streams the creator’s matching beeps-only edition. **YouTube** opens the supplied original.
+**Play here** streams the creator’s matching beeps-only edition. **Original** opens the supplied original.
 Watching alone doesn’t mark any sets complete. Use the checks to log what you did.
 Choose **Preset → Home glutes** on another day to swap an untouched session.
 If you change the order, duration or set count, the regular workout guide follows those edits.
@@ -135,8 +135,8 @@ and future updates are a single tap in AltStore — no cable:
 ### Alternative paths
 - **Have a Mac?** Run `xcodegen generate` in `ios/`, open `ZoneAlert.xcodeproj`, set your
   free Apple ID team, and run on your device (7-day signing).
-- **Willing to pay $99/yr?** The same project can ship to **TestFlight** (tap-to-install,
-  no PC, no 7-day refresh) — ask and a TestFlight CI workflow can be added.
+- **Testing with TestFlight?** Accept the invitation on the iPhone. Enable
+  **Automatic Updates** under **App Information** on the app’s TestFlight page.
 
 ## First-run on the phone
 1. Open **Zone Alert**, allow **Bluetooth** and **Notifications** when asked.

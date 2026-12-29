@@ -55,7 +55,8 @@ test('private group with a public link cannot receive releases',async()=>{
 test('keeps an earlier individual review and queues all later builds',async()=>{
   const m=mock([build('14.1','WAITING_FOR_BETA_REVIEW'),build('15.1'),build('16.1')]);
   await m.run();
-  assert.equal(m.writes.length,0);
+  assert.deepEqual(m.writes.map(w=>w.path),['/v1/betaBuildLocalizations','/v1/buildBetaDetails/d-15.1']);
+  assert.equal(m.writes[0].data.relationships.build.data.id,'id-15.1');
 });
 test('skips unsigned, unlisted, other version, other platform, internal, failed and rejected builds',async()=>{
   const m=mock([build('99.1'),build('14.1'),build('15.1',undefined,{version:'1.2'}),
@@ -67,13 +68,15 @@ test('skips unsigned, unlisted, other version, other platform, internal, failed 
 test('on approval assigns original, then submits exactly one pending build and is idempotent',async()=>{
   const m=mock([build('14.1','IN_BETA_TESTING',{notify:true}),build('15.1'),build('16.1')]);
   await m.run();
-  await m.run();
   assert.deepEqual(m.writes.map(w=>w.path),[
     '/v1/builds/id-14.1/relationships/betaGroups','/v1/betaBuildLocalizations',
     '/v1/buildBetaDetails/d-15.1','/v1/builds/id-15.1/relationships/betaGroups','/v1/betaAppReviewSubmissions']);
   assert.deepEqual(m.writes[3].data,[{type:'betaGroups',id:GROUP}]);
   assert.equal(m.writes[2].data.attributes.autoNotifyEnabled,true);
   assert.equal(m.writes[4].data.relationships.build.data.id,'id-15.1');
+  await m.run();
+  assert.equal(m.writes.filter(w=>w.path.endsWith('/betaAppReviewSubmissions')).length,1);
+  assert.equal(m.writes.filter(w=>w.path.includes('id-15.1/relationships')).length,1);
 });
 test('preserves notes and does not duplicate automatic review or notifications',async()=>{
   const m=mock([build('15.1',undefined,{notify:true})],{auto:true,notes:[{attributes:{locale:'en-US',whatsNew:'Existing'}}]});
