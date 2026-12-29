@@ -59,13 +59,6 @@ struct ReportView: View {
     let store: WorkoutStore
 
     private var weightLbs: Int { Int((vm.weightKg / 0.453592).rounded()) }
-    private func zoneBounds(_ z: Int) -> (Int, Int) {
-        vm.useHRR
-            ? (Zones.lowerBpmHRR(zone: z, mhr: vm.mhr, rest: vm.restingHR),
-               Zones.upperBpmHRR(zone: z, mhr: vm.mhr, rest: vm.restingHR))
-            : (Zones.lowerBpm(zone: z, mhr: vm.mhr), Zones.upperBpm(zone: z, mhr: vm.mhr))
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 2) {
@@ -84,21 +77,20 @@ struct ReportView: View {
                 ("VO₂ Max (est.)", String(format: "%.1f ml/kg/min", vm.vo2maxEstimate(usingMax: vm.mhr))),
             ])
 
-            sectionTitle("Zones (\(vm.useHRR ? "Heart-Rate Reserve" : "% of Max HR"))")
+            sectionTitle("Zones (\(vm.zoneMethod))")
             VStack(spacing: 3) {
                 ForEach(Array((1...5).reversed()), id: \.self) { z in
-                    let b = zoneBounds(z)
                     HStack {
                         Text("Zone \(z) · \(Zones.all[z - 1].name)").font(.system(size: 12)).foregroundColor(muted)
                         Spacer()
-                        Text("\(b.0)–\(b.1) bpm").font(.system(size: 12, weight: .semibold))
+                        Text("\(vm.zones.label(z)) bpm").font(.system(size: 12, weight: .semibold))
                     }
                 }
             }
 
             sectionTitle("Alert band")
             grid([
-                ("Target zone", "Zone \(vm.bandZone)"),
+                ("Target zone", "Zone \(vm.targetZone)"),
                 ("Don't drop below", "\(vm.floorBpm) bpm"),
                 ("Don't exceed", "\(vm.ceilingBpm) bpm"),
             ])

@@ -283,6 +283,11 @@ struct WorkoutView: View {
                 metric("Pace", WorkoutViewModel.pace(vm.paceSecPerMile) + " / mi")
             }
             metric("Average heart rate", vm.avgBpm > 0 ? "\(vm.avgBpm) bpm" : "—")
+            if vm.duration > 0 {
+                metric("HR measured", "\(Int((vm.hrCoverage.measured * 100).rounded()))%")
+                metric("Estimated gaps", WorkoutViewModel.clock(vm.hrInterpolatedSeconds))
+                metric("Missing signal", WorkoutViewModel.clock(vm.hrMissingSeconds))
+            }
             metric("HR calories · est.", vm.avgBpm > 0 ? "\(Int(vm.calories)) kcal" : "—")
         }
         .padding(.horizontal, 6)
@@ -297,6 +302,10 @@ struct WorkoutView: View {
 
     private var zoneBars: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if vm.ledger.changedScale {
+                Text("Range changed. Earlier minutes keep their original zones.")
+                    .font(.caption).foregroundColor(ZA.muted)
+            }
             Picker("Time in zone", selection: $zoneTwoFocus) {
                 Text("All zones").tag(false)
                 Text("Zone 2").tag(true)
@@ -308,15 +317,15 @@ struct WorkoutView: View {
                 HStack {
                     Text("Zone 2 · Aerobic").foregroundColor(color)
                     Spacer()
-                    Text(ZoneBarRange.text(2, mhr: vm.mhr) + " bpm").foregroundColor(ZA.muted)
+                    Text(vm.zones.label(2) + " bpm").foregroundColor(ZA.muted)
                 }.font(.subheadline.bold())
                 ZoneDurationBar(label: "Active", seconds: activeZone == 2 ? vm.liveRun.zoneTwoSeconds : 0,
                                 scale: scale, color: color, active: activeZone == 2)
                 ZoneDurationBar(label: "Total", seconds: total, scale: scale, color: color, active: false)
-                Text("Active tracks this continuous stretch. Total adds up all your Zone 2 time this workout.")
+                Text("Active is your current stretch. Total excludes signal gaps and pauses.")
                     .font(.footnote).foregroundColor(ZA.muted)
             } else {
-                TimeInZoneView(timeInZone: vm.timeInZone, currentZone: activeZone, mhr: vm.mhr)
+                TimeInZoneView(timeInZone: vm.timeInZone, currentZone: activeZone, zones: vm.zones)
             }
             if vm.usingManualBand || vm.usingAdaptiveBand || vm.useHRR {
                 Text("Bars use % of max HR. Alerts use the range above.")
@@ -338,7 +347,7 @@ struct WorkoutView: View {
                 Text("The heart-rate timeline starts with your first cardio reading.")
                     .font(.subheadline).foregroundColor(ZA.muted)
             } else {
-                ZoneGraphView(history: vm.hrHistory, mhr: vm.mhr, bpm: activeZone >= 0 ? liveBPM : nil)
+                ZoneGraphView(history: vm.hrHistory, zones: vm.zones, bpm: activeZone >= 0 ? liveBPM : nil)
                     .frame(height: 225)
             }
         }
@@ -365,10 +374,10 @@ struct WorkoutView: View {
     private var adaptiveDescription: String {
         if vm.usingManualBand { return "Your manual alert range takes priority. Change it in Settings." }
         if !adaptiveHRV { return "Estimate a daily Zone 2 range from heart-rate variability with a compatible strap." }
-        if vm.adaptiveThresholdHR > 0 {
+        if vm.usingAdaptiveBand {
             return "Today’s estimated Zone 2 range is \(vm.floorBpm)–\(vm.ceilingBpm) bpm."
         }
-        return "Your usual range applies until enough heart-rate variability data is available."
+        return "Experimental estimate. Needs at least two minutes of clean beat intervals and a sustained change. Your usual range applies until then."
     }
 
     private var controls: some View {

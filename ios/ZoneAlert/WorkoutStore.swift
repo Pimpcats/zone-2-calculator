@@ -32,6 +32,7 @@ struct Measurement: Codable, Identifiable {
     var date: Date
     var kind: String     // "resting" or "ownzone"
     var bpm: Int
+    var stableWindow: Bool? = nil // absent for legacy single-minimum readings
 }
 
 /// Machine-readable backup of everything the store holds — written alongside the PDF
@@ -99,9 +100,9 @@ final class WorkoutStore: ObservableObject {
 
     // MARK: - Measurements (resting HR / OwnZone threshold trends)
 
-    func addMeasurement(kind: String, bpm: Int) {
+    func addMeasurement(kind: String, bpm: Int, stableWindow: Bool? = nil) {
         guard bpm > 0 else { return }
-        measurements.insert(Measurement(date: Date(), kind: kind, bpm: bpm), at: 0)
+        measurements.insert(Measurement(date: Date(), kind: kind, bpm: bpm, stableWindow: stableWindow), at: 0)
         if measurements.count > 365 { measurements = Array(measurements.prefix(365)) }
         if let data = try? JSONEncoder().encode(measurements) {
             UserDefaults.standard.set(data, forKey: mKey)

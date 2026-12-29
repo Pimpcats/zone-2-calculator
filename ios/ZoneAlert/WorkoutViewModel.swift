@@ -50,13 +50,26 @@ final class WorkoutViewModel: ObservableObject {
     // Live metrics
     @Published var bpm: Int? = nil
     @Published var currentZone: Int = 0
-    @Published private(set) var liveRun = LiveZoneRun()
+    @Published private(set) var ledger = ZoneLedger()
+    var liveRun: LiveZoneRun { ledger.run }
+    private var sessionPeak = SustainedPeak()
+    private var testPeak = SustainedPeak()
+    @Published private(set) var observedPeak = 0
+    private var observingPeak = false
+    private var restingWindow = RestingWindow()
+    private var restingStart = 0.0
+    @Published private(set) var restingRetry = false
+    @Published private(set) var restingCoverage = 0
+    var baseline: RestingBaseline {
+        RestingBaseline(store?.measurements.filter { $0.stableWindow == true && $0.kind == "resting" }
+            .map { ($0.date, $0.bpm) } ?? [])
+    }
     @Published var peakBpm: Int = 0
     @Published var lowBpm: Int = 0     // lowest reading seen (for resting-HR measurement)
     @Published var duration: TimeInterval = 0
     @Published var calories: Double = 0
-    @Published var timeInZone: [Double] = Array(repeating: 0, count: 6)   // 0 = below Z1, 1...5 = zones
-    @Published var hrHistory: [Int] = []
+    var timeInZone: [Double] { ledger.totals }
+    @Published var hrHistory: [Double] = []
     @Published var active = false
     @Published var notifStatus: String = "Checking…"
 
@@ -131,13 +144,9 @@ final class WorkoutViewModel: ObservableObject {
     @Published var ownzoneThresholdHR = 0        // detected aerobic threshold HR (0 = none)
     @Published var ownzoneNotReached = false     // test finished without crossing 0.75
     private var ownzoneTimer: Timer?
-    private var rrBuffer: [Double] = []
-    private var ownzoneBelowSince: Date?
     private let ownzoneLength = 300
     private var lastOwnzoneStage = -1
     @Published var ownzoneAlpha1: Double = 0          // DFA-α1 (≈0.75 = aerobic threshold)
-    private var ownzoneAlphaBaseline: Double = 0
-    private var cleanRR: [Double] = []                // artifact-corrected R-R window
     // Raw diagnostic log of the threshold test (for validation / recalibration)
     private(set) var ownzoneSamples: [(t: Int, stage: Int, label: String, bpm: Int, rmssd: Double, alpha1: Double)] = []
     private(set) var ownzoneRRLog: [Double] = []
@@ -148,9 +157,6 @@ final class WorkoutViewModel: ObservableObject {
     var adaptiveHRVEnabled = false
     @Published var adaptiveThresholdHR = 0      // today's detected aerobic-threshold HR (0 = not yet)
     @Published var adaptiveAlpha1: Double = 0   // live α1 for display while detecting
-    private var adaptiveCleanRR: [Double] = []
-    private var adaptiveAlphaBaseline = 0.0
-    private var adaptiveBelowSince: Date?
 
     /// Guided ramp stages for the threshold test (escalating effort, ~1 min each).
     /// A gradual climb to push HR up through the aerobic threshold — never an all-out sprint.
@@ -201,8 +207,8 @@ final class WorkoutViewModel: ObservableObject {
     /// and a strap is connected; otherwise end it.
     func syncLiveActivity() {
         if active && liveBannerEnabled {   // Island/banner only during an active workout
-            let b = bpm ?? 0
-            liveActivity.start(bpm: b, zone: currentZone, floor: floorBpm, ceiling: ceilingBpm, status: liveStatus(b))
+            let b = hrm.connected && liveRun.zone != nil ? (bpm ?? 0) : 0
+            liveActivity.start(bpm: b, zone: b > 0 ? currentZone : 0, floor: floorBpm, ceiling: ceilingBpm, status: b > 0 ? liveStatus(b) : "missing")
         } else {
             liveActivity.end()
         }
@@ -212,7 +218,7 @@ final class WorkoutViewModel: ObservableObject {
     var store: WorkoutStore?
 
     private var timer: Timer?
-    private var startDate: Date?
+    private var startDate: TimeInterval?
     private var accumulated: TimeInterval = 0
     private var hr = HRAccumulator()             // time-weighted heart-rate totals
     private var treadmill = TreadmillAccumulator()
@@ -261,10 +267,10 @@ final class WorkoutViewModel: ObservableObject {
 
     init() {
         hrm.onReading = { [weak self] bpm in self?.ingest(bpm: bpm) }
-        hrm.onNoReading = { [weak self] in self?.bpm = nil; self?.liveRun.interrupt() }
+        hrm.onNoReading = { [weak self] in self?.lostSignal() }
         hrm.onRR = { [weak self] rrs in self?.handleRR(rrs) }
         hrm.onDisconnect = { [weak self] in
-            self?.liveRun.interrupt()
+            self?.lostSignal()
             self?.scheduleAutoSave()
             self?.syncLiveActivity()
         }
@@ -315,43 +321,54 @@ final class WorkoutViewModel: ObservableObject {
     func apply(age: Int, isMale: Bool, weightKg: Double, restingHR: Int,
                bandZone: Int, mhrOverride: Int?, manualFloor: Int?, manualCeiling: Int?,
                useHRR: Bool, adaptiveHRV: Bool = false) {
-        self.age = age
+        let prior = zones
+        self.age = min(120, max(1, age))
         self.isMale = isMale
         self.weightKg = weightKg
         self.restingHR = max(30, restingHR)
         self.bandZone = bandZone
-        self.mhrOverride = mhrOverride
+        self.mhrOverride = mhrOverride.flatMap { (50...250).contains($0) ? $0 : nil }
         self.manualFloor = manualFloor
         self.manualCeiling = manualCeiling
         self.useHRR = useHRR
+        if adaptiveHRVEnabled != adaptiveHRV || self.zones != prior { resetRR() }
         self.adaptiveHRVEnabled = adaptiveHRV
         if adaptiveHRV { loadTodayThreshold() }
-        hrm.floorBpm = floorBpm
-        hrm.ceilingBpm = ceilingBpm
+        refreshZones(from: prior)
         objectWillChange.send()
     }
 
     // Derived values
     var mhr: Int { mhrOverride ?? Zones.mhr(age: age) }
     var usingMeasuredMax: Bool { mhrOverride != nil }
-    var usingManualBand: Bool { manualFloor != nil || manualCeiling != nil }
-    /// True when adaptive HRV zones are on AND we've detected today's threshold.
-    var usingAdaptiveBand: Bool { adaptiveHRVEnabled && adaptiveThresholdHR > 0 }
-
-    var floorBpm: Int {
-        if let m = manualFloor { return m }
-        if usingAdaptiveBand {
-            let width = Zones.upperBpm(zone: 2, mhr: mhr) - Zones.lowerBpm(zone: 2, mhr: mhr)
-            return max(1, adaptiveThresholdHR - width)
-        }
-        return useHRR ? Zones.lowerBpmHRR(zone: bandZone, mhr: mhr, rest: restingHR)
-                      : Zones.lowerBpm(zone: bandZone, mhr: mhr)
+    var manualRange: ClosedRange<Int>? {
+        guard let low = manualFloor, let high = manualCeiling,
+              low >= 25, low < high, high <= 250 else { return nil }
+        return low...high
     }
-    var ceilingBpm: Int {
-        if let m = manualCeiling { return m }
-        if usingAdaptiveBand { return adaptiveThresholdHR }   // aerobic threshold = top of Zone 2
-        return useHRR ? Zones.upperBpmHRR(zone: bandZone, mhr: mhr, rest: restingHR)
-                      : Zones.upperBpm(zone: bandZone, mhr: mhr)
+    var usingManualBand: Bool { manualRange != nil }
+    var usingAdaptiveBand: Bool { !usingManualBand && adaptiveHRVEnabled && (50...250).contains(adaptiveThresholdHR) }
+    var targetZone: Int { usingManualBand || usingAdaptiveBand ? 2 : min(5, max(1, bandZone)) }
+    var validReserve: Bool { useHRR && restingHR <= mhr - 15 }
+    var zones: HeartZones {
+        HeartZones(maxHR: mhr, resting: validReserve ? restingHR : nil,
+                   manual: manualRange, adaptive: usingAdaptiveBand ? adaptiveThresholdHR : nil)
+    }
+    var zoneMethod: String {
+        if usingManualBand { return "Custom Zone 2" }
+        if usingAdaptiveBand { return "Estimated HRV Zone 2" }
+        return validReserve ? "Heart rate reserve" : "% of max HR"
+    }
+    var floorBpm: Int { zones.lower(targetZone) }
+    var ceilingBpm: Int { targetZone == 5 ? 250 : zones.upper(targetZone) }
+    private func refreshZones(from prior: HeartZones) {
+        hrm.floorBpm = floorBpm
+        hrm.ceilingBpm = ceilingBpm
+        if prior != zones {
+            ledger.interrupt()
+            currentZone = bpm.map { zones.classify($0) } ?? 0
+        }
+        if active { syncLiveActivity() }
     }
 
     var distanceMiles: Double {
@@ -386,19 +403,26 @@ final class WorkoutViewModel: ObservableObject {
     func disconnectStrap() {
         cancelAutoSave()
         autoSaveIfNeeded()      // user took the strap off — save what they did
-        liveRun.interrupt()
+        ledger.interrupt()
         hrm.disconnect()
         syncLiveActivity()
     }
 
     func start() {
+        if adaptiveHRVEnabled {
+            let prior = zones
+            loadTodayThreshold()
+            refreshZones(from: prior)
+        }
+        sessionPeak.interrupt()
+        resetRR()
         active = true
         hrm.alertsEnabled = true     // zone alerts only while actively working out
         if duration == 0 { goalReached = false }   // fresh start resets the goal alert
         sessionSaved = false
-        startDate = Date().addingTimeInterval(-accumulated)
-        liveRun.interrupt()
-        hr.begin(at: Date().timeIntervalSinceReferenceDate)
+        startDate = ProcessInfo.processInfo.systemUptime - accumulated
+        ledger.interrupt()
+        hr.begin(at: ProcessInfo.processInfo.systemUptime)
         lastIndoorDuration = duration
         if effectiveDistanceSource == .gps { loc.start() }   // only when outdoor + GPS toggle on
         startTimer()
@@ -411,7 +435,7 @@ final class WorkoutViewModel: ObservableObject {
         accumulated = duration
         loc.pause()
         timer?.invalidate()
-        liveRun.interrupt()
+        ledger.interrupt()
         hr.pause()
         syncLiveActivity()
     }
@@ -425,8 +449,9 @@ final class WorkoutViewModel: ObservableObject {
         calories = 0
         indoorDistMiles = 0
         lastIndoorDuration = 0
-        liveRun.interrupt()
-        timeInZone = Array(repeating: 0, count: 6)
+        ledger.interrupt()
+        ledger = ZoneLedger()
+        sessionPeak = SustainedPeak()
         hrHistory = []
         peakBpm = 0
         hr = HRAccumulator()
@@ -441,12 +466,22 @@ final class WorkoutViewModel: ObservableObject {
         syncLiveActivity()
     }
 
-    func resetPeak() { peakBpm = 0 }
+    func beginPeakTest() {
+        testPeak = SustainedPeak()
+        observedPeak = 0
+        observingPeak = true
+    }
+    func endPeakTest() { observingPeak = false }
     func resetLow() { lowBpm = 0 }
 
     // MARK: - 5-minute resting-HR test
 
     func startRestingTest() {
+        guard !hrm.demoMode, connected else { return }
+        restingWindow = RestingWindow()
+        restingStart = ProcessInfo.processInfo.systemUptime
+        restingRetry = false
+        restingCoverage = 0
         restingTesting = true
         restingRemaining = restingTestLength
         restingLow = 0
@@ -465,10 +500,11 @@ final class WorkoutViewModel: ObservableObject {
 
     private func restingTick() {
         guard restingTesting else { return }
-        restingRemaining -= 1
+        restingRemaining = max(0, restingTestLength - Int(ProcessInfo.processInfo.systemUptime - restingStart))
         if restingRemaining <= 0 {
-            restingResult = restingLow
-            if restingResult > 0 { store?.addMeasurement(kind: "resting", bpm: restingResult) }
+            restingResult = restingWindow.result ?? 0
+            restingRetry = restingResult == 0
+            if restingResult > 0 { store?.addMeasurement(kind: "resting", bpm: restingResult, stableWindow: true) }
             cancelRestingTest()
         }
     }
@@ -477,7 +513,7 @@ final class WorkoutViewModel: ObservableObject {
 
     var intervalTotalRounds: Int { intervalRounds }
     /// Top of Zone 2 — the HR you must drop back to during recovery.
-    var zone2Ceiling: Int { Zones.upperBpm(zone: 2, mhr: mhr) }
+    var zone2Ceiling: Int { zones.upper(2) }
 
     func startIntervals(work: Int, rounds: Int) {
         intervalWorkSec = max(5, work); intervalRounds = max(1, rounds)
@@ -585,6 +621,7 @@ final class WorkoutViewModel: ObservableObject {
     // MARK: - OwnZone-style HRV warm-up (aerobic-threshold detection)
 
     func startOwnzoneTest() {
+        resetRR()
         ownzoneTesting = true
         ownzoneRemaining = ownzoneLength
         ownzoneRMSSD = 0
@@ -592,12 +629,8 @@ final class WorkoutViewModel: ObservableObject {
         ownzoneThresholdHR = 0
         ownzoneNotReached = false
         ownzoneAlpha1 = 0
-        ownzoneAlphaBaseline = 0
-        rrBuffer = []
-        cleanRR = []
         ownzoneSamples = []
         ownzoneRRLog = []
-        ownzoneBelowSince = nil
         lastOwnzoneStage = -1
         ownzoneTimer?.invalidate()
         let t = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in self?.ownzoneTick() }
@@ -613,57 +646,91 @@ final class WorkoutViewModel: ObservableObject {
 
     // MARK: - Adaptive HRV zones (live daily threshold)
 
-    /// Route incoming R-R intervals: the guided test takes priority; otherwise, if
-    /// adaptive zones are on during a live workout, run the daily threshold detector.
-    private func handleRR(_ rrs: [Double]) {
-        if ownzoneTesting { ingestRR(rrs) }
-        else if adaptiveHRVEnabled && active { adaptiveIngestRR(rrs) }
+    private var rrWindow = RRWindow()
+    private var baselineAlpha = 0.0
+    private var belowCount = 0
+
+    private func resetRR() {
+        rrWindow = RRWindow()
+        baselineAlpha = 0
+        belowCount = 0
+        adaptiveAlpha1 = 0
+        ownzoneAlpha1 = 0
+        ownzoneRMSSD = 0
     }
 
-    /// Same validated DFA-α1 detector as the guided test, run passively during a
-    /// normal workout. Fires once per day: when α1 (after a healthy easy baseline)
-    /// drops through 0.75 for ~6s, that HR becomes today's Zone-2 ceiling.
-    private func adaptiveIngestRR(_ rrs: [Double]) {
-        guard adaptiveThresholdHR == 0 else { return }   // already detected today
-        for raw in rrs where Self.acceptBeat(raw, recentClean: adaptiveCleanRR) {
-            adaptiveCleanRR.append(raw)
+    private func handleRR(_ rrs: [Double]) {
+        guard !hrm.demoMode, let b = bpm,
+              ownzoneTesting || (adaptiveHRVEnabled && active && !usingManualBand && adaptiveThresholdHR == 0)
+        else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if rrWindow.append(rrs, at: now) {
+            baselineAlpha = 0
+            belowCount = 0
+            adaptiveAlpha1 = 0
+            ownzoneAlpha1 = 0
+            ownzoneRMSSD = 0
         }
-        if adaptiveCleanRR.count > 300 { adaptiveCleanRR.removeFirst(adaptiveCleanRR.count - 300) }
-        guard adaptiveCleanRR.count >= 40, let a = Self.dfaAlpha1(Array(adaptiveCleanRR.suffix(120))) else { return }
-        adaptiveAlpha1 = a
-        if a > adaptiveAlphaBaseline { adaptiveAlphaBaseline = a }
-        guard adaptiveAlphaBaseline > 0.85 else { return }   // need an easy baseline first
-        if a < 0.75 {
-            if let since = adaptiveBelowSince {
-                if Date().timeIntervalSince(since) >= 6, let b = bpm, b > 0 {
-                    saveTodayThreshold(b)
-                    store?.addMeasurement(kind: "ownzone", bpm: b)
-                    hrm.floorBpm = floorBpm
-                    hrm.ceilingBpm = ceilingBpm
-                    objectWillChange.send()
+        if ownzoneTesting {
+            ownzoneRRLog.append(contentsOf: rrs)
+            let recent = Array(rrWindow.clean.suffix(30))
+            if recent.count >= 8 {
+                var sum = 0.0
+                for i in 1..<recent.count {
+                    let diff = recent[i] - recent[i-1]
+                    sum += diff * diff
                 }
-            } else {
-                adaptiveBelowSince = Date()
+                ownzoneRMSSD = (sum / Double(recent.count - 1)).squareRoot()
             }
-        } else if a >= 0.78 {
-            adaptiveBelowSince = nil   // hysteresis
+        }
+        guard rrWindow.ready else {
+            belowCount = 0
+            baselineAlpha = 0
+            ownzoneAlpha1 = 0
+            adaptiveAlpha1 = 0
+            return
+        }
+        guard rrWindow.due(at: now) else { return }
+        guard let alpha = Self.dfaAlpha1(rrWindow.clean), alpha.isFinite else {
+            belowCount = 0
+            return
+        }
+        if ownzoneTesting { ownzoneAlpha1 = alpha } else { adaptiveAlpha1 = alpha }
+        baselineAlpha = max(baselineAlpha, alpha)
+        guard baselineAlpha > 0.85, alpha < 0.75, b > restingHR, b <= mhr else {
+            belowCount = 0
+            return
+        }
+        belowCount += 1
+        guard belowCount >= 3 else { return }
+        if ownzoneTesting {
+            if ownzoneThresholdHR == 0 {
+                ownzoneThresholdHR = b
+                hrm.say("Estimated threshold at \(b).")
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            }
+        } else {
+            let prior = zones
+            saveTodayThreshold(b)
+            store?.addMeasurement(kind: "ownzone", bpm: b)
+            refreshZones(from: prior)
         }
     }
 
     private func loadTodayThreshold() {
-        let d = UserDefaults.standard.object(forKey: "adaptiveThrDate") as? Date
+        let d = UserDefaults.standard.object(forKey: "adaptiveThrDate.v2") as? Date
         if let d, Calendar.current.isDateInToday(d) {
-            adaptiveThresholdHR = UserDefaults.standard.integer(forKey: "adaptiveThrBpm")
+            adaptiveThresholdHR = UserDefaults.standard.integer(forKey: "adaptiveThrBpm.v2")
         } else {
             adaptiveThresholdHR = 0
         }
-        adaptiveCleanRR = []; adaptiveAlphaBaseline = 0; adaptiveBelowSince = nil
+
     }
 
     private func saveTodayThreshold(_ bpm: Int) {
         adaptiveThresholdHR = bpm
-        UserDefaults.standard.set(bpm, forKey: "adaptiveThrBpm")
-        UserDefaults.standard.set(Date(), forKey: "adaptiveThrDate")
+        UserDefaults.standard.set(bpm, forKey: "adaptiveThrBpm.v2")
+        UserDefaults.standard.set(Date(), forKey: "adaptiveThrDate.v2")
     }
 
     private func ownzoneTick() {
@@ -686,64 +753,11 @@ final class WorkoutViewModel: ObservableObject {
             } else {
                 // α1 never broke through 0.75 — the effort didn't reach threshold.
                 ownzoneNotReached = true
-                hrm.say("Threshold not reached. Push harder in the final stage next time.")
+                hrm.say("No reliable threshold estimate. Keep a comfortable pace.")
                 UINotificationFeedbackGenerator().notificationOccurred(.error)
             }
             cancelOwnzoneTest()
         }
-    }
-
-    /// Feed R-R intervals → artifact-correct, track RMSSD + DFA-α1, and detect the
-    /// aerobic threshold as the heart rate where DFA-α1 drops through 0.75.
-    private func ingestRR(_ rrs: [Double]) {
-        guard ownzoneTesting else { return }
-        for raw in rrs where Self.acceptBeat(raw, recentClean: cleanRR) {
-            cleanRR.append(raw)
-            ownzoneRRLog.append(raw)
-        }
-        if cleanRR.count > 300 { cleanRR.removeFirst(cleanRR.count - 300) }
-        guard cleanRR.count >= 8 else { return }
-
-        // RMSSD over the recent beats (for display/logging)
-        let recent = Array(cleanRR.suffix(30))
-        var sum = 0.0, n = 0
-        for i in 1..<recent.count { let d = recent[i] - recent[i - 1]; sum += d * d; n += 1 }
-        ownzoneRMSSD = n > 0 ? (sum / Double(n)).squareRoot() : 0
-
-        // DFA-α1 over the recent window (the validated threshold marker)
-        guard cleanRR.count >= 40 else { return }
-        guard let a = Self.dfaAlpha1(Array(cleanRR.suffix(120))) else { return }
-        ownzoneAlpha1 = a
-        if a > ownzoneAlphaBaseline { ownzoneAlphaBaseline = a }
-
-        // Threshold = α1 below 0.75 sustained ~6s, after a healthy resting baseline.
-        if ownzoneThresholdHR == 0, ownzoneAlphaBaseline > 0.85 {
-            if a < 0.75 {
-                if let since = ownzoneBelowSince {
-                    if Date().timeIntervalSince(since) >= 6, let b = bpm, b > 0 {
-                        ownzoneThresholdHR = b
-                        hrm.say("Threshold found at \(b).")
-                        UINotificationFeedbackGenerator().notificationOccurred(.success)
-                    }
-                } else {
-                    ownzoneBelowSince = Date()
-                }
-            } else if a >= 0.78 {
-                ownzoneBelowSince = nil   // hysteresis
-            }
-        }
-    }
-
-    /// Artifact correction for R-R beats. Accepts a beat only if it's physiological
-    /// (300–2000 ms) and within 12% of the **median of the recent clean beats**. The
-    /// median reference (vs. the previous single beat) catches the ±13–17% glitches that
-    /// the old 20%-vs-previous check let through, and won't cascade when a bad beat sneaks in.
-    static func acceptBeat(_ raw: Double, recentClean: [Double]) -> Bool {
-        guard raw > 300, raw < 2000 else { return false }
-        guard !recentClean.isEmpty else { return true }
-        let window = recentClean.suffix(7).sorted()
-        let median = window[window.count / 2]
-        return abs(raw - median) / median <= 0.12
     }
 
     /// Detrended Fluctuation Analysis short-term scaling exponent (α1), box sizes 4–16 beats.
@@ -856,33 +870,42 @@ final class WorkoutViewModel: ObservableObject {
 
     // MARK: - Data ingestion
 
+    private func lostSignal() {
+        bpm = nil
+        currentZone = 0
+        ledger.interrupt()
+        testPeak.interrupt()
+        sessionPeak.interrupt()
+        resetRR()
+        if active { syncLiveActivity() }
+    }
+
     private func ingest(bpm value: Int) {
+        guard HRAccumulator.validBpm.contains(value), connected else { lostSignal(); return }
+        let timestamp = ProcessInfo.processInfo.systemUptime
         bpm = value
-        if value > peakBpm { peakBpm = value }
         if value >= 30 && (lowBpm == 0 || value < lowBpm) { lowBpm = value }
-        if restingTesting && value >= 30 && (restingLow == 0 || value < restingLow) { restingLow = value }
-        let z = Zones.zone(forBpm: value, mhr: mhr)
-        currentZone = z
-        if active && liveBannerEnabled {
-            liveActivity.start(bpm: value, zone: z, floor: floorBpm, ceiling: ceilingBpm, status: liveStatus(value))
+        if observingPeak && !hrm.demoMode { observedPeak = testPeak.add(value, at: timestamp) }
+        if restingTesting && !hrm.demoMode {
+            restingWindow.add(value, elapsed: timestamp - restingStart)
+            restingLow = restingWindow.best ?? 0
+            restingCoverage = restingWindow.coveredSeconds
         }
+        let scale = zones
+        currentZone = scale.classify(value)
         guard active else { return }
-        // Credit the real time since the previous reading — see HRAccumulator for how
-        // bursts, short gaps and dropouts are handled. A dropout is credited nothing.
-        let timestamp = Date().timeIntervalSinceReferenceDate
+        peakBpm = sessionPeak.add(value, at: timestamp)
         let contribution = hr.add(bpm: value, at: timestamp)
-        if hrm.connected && HRAccumulator.validBpm.contains(value) {
-            liveRun.observe(zone: z, at: timestamp, credit: contribution)
-        } else {
-            liveRun.interrupt()
-        }
+        let broken = liveRun.zone == nil || liveRun.isStale(at: timestamp)
+        ledger.observe(value, at: timestamp, scale: scale, credit: contribution)
+        if liveBannerEnabled { syncLiveActivity() }
         if let credit = contribution {
-            timeInZone[z] += credit.seconds
             calories += Energy.keytelKcalPerMin(bpm: credit.bpm, weightKg: weightKg,
                                                 age: age, isMale: isMale) * credit.seconds / 60.0
         }
-        hrHistory.append(value)
-        if hrHistory.count > 14400 { hrHistory.removeFirst() }   // ~4h at 1 Hz
+        if broken && !hrHistory.isEmpty { hrHistory.append(-1) }
+        hrHistory.append(scale.graphPosition(value))
+        if hrHistory.count > 14400 { hrHistory.removeFirst(hrHistory.count - 14400) }
     }
 
     private func startTimer() {
@@ -894,10 +917,10 @@ final class WorkoutViewModel: ObservableObject {
 
     private func tick() {
         guard active, let s = startDate else { return }
-        if liveRun.zone != nil && (!hrm.connected || liveRun.isStale(at: Date().timeIntervalSinceReferenceDate)) {
-            liveRun.interrupt()
+        if liveRun.zone != nil && (!hrm.connected || liveRun.isStale(at: ProcessInfo.processInfo.systemUptime)) {
+            lostSignal()
         }
-        duration = Date().timeIntervalSince(s)
+        duration = ProcessInfo.processInfo.systemUptime - s
         if effectiveDistanceSource == .speed {
             let d = duration - lastIndoorDuration
             if d > 0 {

@@ -73,7 +73,7 @@ struct ContentView: View {
             WorkoutView(vm: vm, store: store)
                 .tabItem { Label("Cardio", systemImage: "waveform.path.ecg") }.tag(AppSection.cardio)
             tests.tabItem { Label("Tests", systemImage: "figure.walk") }.tag(AppSection.tests)
-            ProgressTabView(store: store)
+            ProgressTabView(store: store, zones: vm.zones)
                 .tabItem { Label("Progress", systemImage: "chart.bar.fill") }.tag(AppSection.progress)
             SettingsView(vm: vm, hrm: vm.hrm, store: store, age: $age, isMale: $isMale, weightLbs: $weightLbs,
                          restingHR: $restingHR, bandZone: $bandZone, customBand: $customBand,
@@ -106,13 +106,7 @@ struct ContentView: View {
         .onChange(of: weightLbs) { _ in applySettings() }
         .onChange(of: restingHR) { _ in applySettings() }
         .onChange(of: bandZone) { _ in applySettings() }
-        .onChange(of: customBand) { on in
-            if on {   // prefill the manual fields from the current zone band
-                floorBpmManual = Zones.lowerBpm(zone: bandZone, mhr: vm.mhr)
-                ceilingBpmManual = Zones.upperBpm(zone: bandZone, mhr: vm.mhr)
-            }
-            applySettings()
-        }
+        .onChange(of: customBand) { _ in applySettings() }
         .onChange(of: floorBpmManual) { _ in applySettings() }
         .onChange(of: ceilingBpmManual) { _ in applySettings() }
         .onChange(of: useHRR) { _ in applySettings() }
@@ -172,7 +166,7 @@ struct VO2MaxView: View {
     @Binding var floorBpmManual: Int
     @Binding var ceilingBpmManual: Int
 
-    private var hrMax: Int { vm.peakBpm > 0 ? vm.peakBpm : vm.mhr }
+    private var hrMax: Int { vm.mhr }
     private var vo2: Double { vm.vo2maxEstimate(usingMax: hrMax) }
 
     @State private var mode = 0
@@ -203,8 +197,11 @@ struct VO2MaxView: View {
                 .padding(18)
             }
         }
-        // Resting test finished → adopt it as your resting HR (adaptive Zone 2).
-        .onChange(of: vm.restingResult) { v in if v > 0 { restingHR = v } }
+        .onChange(of: mode) { mode in
+            if mode == 1 { vm.beginPeakTest() } else { vm.endPeakTest() }
+        }
+        .onAppear { if mode == 1 { vm.beginPeakTest() } }
+        .onDisappear { vm.endPeakTest() }
     }
 
     private var ownzoneContent: some View {
@@ -212,7 +209,7 @@ struct VO2MaxView: View {
             Text("Adaptive Threshold (HRV)")
                 .font(.title2.bold()).frame(maxWidth: .infinity, alignment: .leading)
 
-            Text("A guided 5-minute ramp that gradually raises your effort — walk → brisk walk → jog → harder run — to walk your heart rate up through your aerobic threshold. The app reads your heart-rate variability and detects the threshold via DFA-α1 (the validated method): α1 dropping through 0.75 marks the top of Zone 2 for today. Keep the last stage a controlled, comfortably-hard run — NOT a sprint (sprinting overshoots the threshold and adds motion noise). You don't need to max out; just climb until it detects the crossing.")
+            Text("This five-minute test estimates a possible Zone 2 ceiling from beat timing. It needs two minutes of clean intervals and a sustained change in DFA α1. Keep your effort controlled. Stop if you feel unwell.")
                 .font(.footnote).foregroundColor(.secondary)
 
             HStack(spacing: 10) {
@@ -309,7 +306,7 @@ struct VO2MaxView: View {
                         floorBpmManual = max(60, top - 15)
                         customBand = true
                     } label: {
-                        Label("Use as today's Zone 2 (\(max(60, vm.ownzoneThresholdHR - 15))–\(vm.ownzoneThresholdHR))",
+                        Label("Use as custom Zone 2 (\(max(60, vm.ownzoneThresholdHR - 15))–\(vm.ownzoneThresholdHR))",
                               systemImage: "lock.fill").frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent).tint(.green)
@@ -318,7 +315,7 @@ struct VO2MaxView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Label("Threshold not reached", systemImage: "exclamationmark.triangle.fill")
                         .font(.headline).foregroundColor(.orange)
-                    Text("Your HRV (α1) stayed above 0.75 the whole test — your effort didn't reach your aerobic threshold. Next time, push the final “Harder run” stage genuinely hard so your heart rate climbs past it. You'll hear “Threshold found” when it catches.")
+                    Text("No reliable crossing was detected. Check strap contact and keep your usual range. You can also use the Walk Test.")
                         .font(.caption).foregroundColor(.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -365,13 +362,13 @@ struct VO2MaxView: View {
             Text("Resting Heart Rate")
                 .font(.title2.bold()).frame(maxWidth: .infinity, alignment: .leading)
 
-            Text("Measures your resting heart rate — a key marker of fitness and recovery (generally, lower is fitter).")
+            Text("Test after waking on three different mornings. Rest for the first minute. We average the lowest stable minute of each test across the three days.")
                 .font(.footnote).foregroundColor(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             VStack(spacing: 6) {
                 Image(systemName: "bed.double.fill").font(.title2).foregroundColor(ZA.lime)
-                Text("Lay down, relax, and breathe normally for the full 5 minutes.")
+                Text("Lie down, relax and breathe normally for five minutes.")
                     .font(.subheadline).multilineTextAlignment(.center)
             }
             .frame(maxWidth: .infinity).padding(14)
@@ -380,7 +377,7 @@ struct VO2MaxView: View {
             HStack(spacing: 14) {
                 bigStat(title: "Current", value: vm.bpm.map(String.init) ?? "--",
                         unit: "bpm", color: Color(red: 0.30, green: 0.66, blue: 1.0))
-                bigStat(title: vm.restingTesting ? "Lowest so far" : "Result",
+                bigStat(title: vm.restingTesting ? "Best minute" : "Result",
                         value: restingDisplayValue, unit: "bpm", color: .green)
             }
 
@@ -391,6 +388,7 @@ struct VO2MaxView: View {
                         .font(.system(size: 44, weight: .bold, design: .rounded)).monospacedDigit()
                     ProgressView(value: Double(300 - vm.restingRemaining), total: 300).tint(ZA.lime)
                 }
+                Text("\(vm.restingCoverage) seconds recorded").font(.caption)
                 Button(role: .destructive) { vm.cancelRestingTest() } label: {
                     Label("Cancel test", systemImage: "stop.circle").frame(maxWidth: .infinity)
                 }
@@ -403,16 +401,19 @@ struct VO2MaxView: View {
                           systemImage: "play.fill").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent).tint(ZA.lime).foregroundColor(ZA.ink)
-                .disabled(!vm.connected)
-
-                if vm.restingResult > 0 {
-                    Button {
-                        restingHR = vm.restingResult
-                    } label: {
-                        Label("Use \(vm.restingResult) bpm as resting HR", systemImage: "lock.fill")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent).tint(.green)
+                .disabled(!vm.connected || vm.hrm.demoMode)
+                if vm.restingRetry {
+                    Text("Too little steady data. Check strap contact and repeat when rested.")
+                        .foregroundColor(.orange).font(.footnote)
+                }
+                Text("Resting baseline · \(vm.baseline.days) of 3 days")
+                    .font(.subheadline.bold())
+                if let average = vm.baseline.average {
+                    Button("Use three-day average · \(average) bpm") { restingHR = average }
+                        .buttonStyle(.borderedProminent).tint(ZA.lime).foregroundColor(ZA.ink)
+                } else if vm.restingResult > 0 {
+                    Button("Use this test · \(vm.restingResult) bpm") { restingHR = vm.restingResult }
+                        .buttonStyle(.bordered)
                 }
             }
 
@@ -436,13 +437,13 @@ struct VO2MaxView: View {
             Text("VO₂ Max & Max-HR Test")
                 .font(.title2.bold()).frame(maxWidth: .infinity, alignment: .leading)
 
-            Text("Warm up, then push progressively harder to your honest limit. Your highest heart rate is captured below — lock it in as your Max HR to drive your zone alerts.")
+            Text("The highest sustained five-second reading since you opened this test is an observed peak. It may be below your actual maximum. Only set a maximum you have independently confirmed. There’s no need to go all out.")
                 .font(.footnote).foregroundColor(.secondary)
 
             HStack(spacing: 14) {
                 bigStat(title: "Current", value: vm.bpm.map(String.init) ?? "--",
                         unit: "bpm", color: Color(red: 0.30, green: 0.66, blue: 1.0))
-                bigStat(title: "Peak this test", value: vm.peakBpm > 0 ? "\(vm.peakBpm)" : "--",
+                bigStat(title: "5-second peak", value: vm.observedPeak > 0 ? "\(vm.observedPeak)" : "--",
                         unit: "bpm", color: .red)
             }
 
@@ -462,13 +463,13 @@ struct VO2MaxView: View {
                 .padding(.horizontal, 4)
 
             Button {
-                if vm.peakBpm > 0 { measuredMax = vm.peakBpm; useMeasuredMax = true }
+                if vm.observedPeak > restingHR + 15 { measuredMax = vm.observedPeak; useMeasuredMax = true }
             } label: {
-                Label(vm.peakBpm > 0 ? "Use \(vm.peakBpm) bpm as my Max HR" : "No peak captured yet",
+                Label(vm.observedPeak > 0 ? "Confirm \(vm.observedPeak) bpm as my Max HR" : "No peak captured yet",
                       systemImage: "lock.fill")
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent).tint(ZA.lime).foregroundColor(ZA.ink).disabled(vm.peakBpm == 0)
+            .buttonStyle(.borderedProminent).tint(ZA.lime).foregroundColor(ZA.ink).disabled(vm.observedPeak <= restingHR + 15)
 
             if useMeasuredMax && measuredMax > 0 {
                 Text("✓ Zones now use your measured Max HR of \(measuredMax) bpm.")
@@ -487,7 +488,7 @@ struct VO2MaxView: View {
             .disabled(!vm.connected || (vm.bpm ?? 0) == 0)
 
             HStack {
-                Button("Reset peak") { vm.resetPeak() }.buttonStyle(.bordered)
+                Button("Reset peak") { vm.beginPeakTest() }.buttonStyle(.bordered)
                 Spacer()
             }
 
@@ -507,7 +508,7 @@ struct VO2MaxView: View {
     private var intervalWorkoutCard: some View {
         guideCard(title: "VO₂ intervals", icon: "stopwatch.fill") {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Go hard (Zone 4–5, \(Int(Double(vm.mhr)*0.80))–\(vm.mhr) bpm) for the interval below, then ease off and let your heart rate fall back to Zone 2 (≤ \(vm.zone2Ceiling) bpm). If you recover within the interval time, you're ready to add 30 seconds.")
+                Text("Go hard (Zone 4–5, \(vm.zones.lower(4))–\(vm.mhr) bpm) for the interval below, then ease off and let your heart rate fall back to Zone 2 (≤ \(vm.zone2Ceiling) bpm). If you recover within the interval time, you're ready to add 30 seconds.")
                 HStack {
                     Text("Hard interval").font(.subheadline)
                     Spacer()
@@ -696,19 +697,17 @@ struct SettingsView: View {
 
     /// One zone's row in the collapsible chart — live bpm range from the current Max HR.
     private func zoneRow(_ z: Zone) -> some View {
-        let lo = Int(Double(vm.mhr) * z.low)
-        let hi = Int(Double(vm.mhr) * z.high)
         let current = vm.connected && vm.currentZone == z.id
         return HStack(spacing: 12) {
             RoundedRectangle(cornerRadius: 3).fill(z.color).frame(width: 6, height: 32)
             Text("Z\(z.id)").font(.headline).foregroundColor(z.color).frame(width: 30, alignment: .leading)
             VStack(alignment: .leading, spacing: 1) {
                 Text(z.name).font(.callout)
-                Text("\(Int(z.low * 100))–\(Int(z.high * 100))% of Max").font(.caption2).foregroundColor(.secondary)
+                Text(vm.zoneMethod).font(.caption2).foregroundColor(.secondary)
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 0) {
-                Text("\(lo)–\(hi)").font(.callout.bold().monospacedDigit())
+                Text(vm.zones.label(z.id)).font(.callout.bold().monospacedDigit())
                 Text("bpm").font(.caption2).foregroundColor(.secondary)
             }
         }
@@ -763,17 +762,14 @@ struct SettingsView: View {
     }
 
     private var bandFooter: String {
-        if customBand {
-            return "Alerts if you drop below \(vm.floorBpm) or rise above \(vm.ceilingBpm) bpm."
+        if customBand && !vm.usingManualBand {
+            return "Enter a lower and higher BPM between 25 and 250. Your automatic range applies until then."
         }
-        let pctLo = Zones.lowerBpm(zone: bandZone, mhr: vm.mhr)
-        let pctHi = Zones.upperBpm(zone: bandZone, mhr: vm.mhr)
-        let karLo = Zones.lowerBpmHRR(zone: bandZone, mhr: vm.mhr, rest: vm.restingHR)
-        let karHi = Zones.upperBpmHRR(zone: bandZone, mhr: vm.mhr, rest: vm.restingHR)
-        if useHRR {
-            return "Karvonen (Heart-Rate Reserve): Zone \(bandZone) = \(karLo)–\(karHi) bpm, from Max HR \(vm.mhr) and resting HR \(vm.restingHR). (Plain % of Max would be \(pctLo)–\(pctHi).) It accounts for your fitness and shifts as your resting HR changes — run the Resting test to refresh it."
-        }
-        return "% of Max HR: Zone \(bandZone) = \(pctLo)–\(pctHi) bpm. Switch to Karvonen and it becomes \(karLo)–\(karHi) bpm (factors in your resting HR — usually a better fit)."
+        if vm.usingManualBand { return "Custom Zone 2 applies to alerts, graphs and time in zone. Both endpoints count." }
+        if vm.usingAdaptiveBand { return "Today's HRV estimate sets Zone 2 for alerts and tracking." }
+        if useHRR && !vm.validReserve { return "Check resting and maximum BPM. Using % of max HR for now." }
+        return "\(vm.zoneMethod) · Zone \(vm.targetZone) · \(vm.zones.label(vm.targetZone)) bpm. " +
+            (useHRR ? "Reserve uses max minus resting BPM. The same percentage of reserve usually means a higher effort." : "These ranges are estimates.")
     }
 
     var body: some View {
@@ -824,7 +820,15 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Toggle("Set band manually (bpm)", isOn: $customBand)
+                    Toggle("Set Zone 2 manually (bpm)", isOn: Binding(
+                        get: { customBand },
+                        set: { enabled in
+                            if enabled {
+                                floorBpmManual = vm.zones.lower(2)
+                                ceilingBpmManual = vm.zones.upper(2)
+                            }
+                            customBand = enabled
+                        }))
                     if customBand {
                         intRow("Don't drop below", value: $floorBpmManual, unit: "bpm")
                         intRow("Don't exceed", value: $ceilingBpmManual, unit: "bpm")
@@ -1048,9 +1052,7 @@ struct ManualWorkoutSheet: View {
     @ObservedObject var store: WorkoutStore
     @Environment(\.dismiss) private var dismiss
 
-    @AppStorage("age") private var age = 40
-    @AppStorage("useMeasuredMax") private var useMeasuredMax = true
-    @AppStorage("measuredMax") private var measuredMax = 190
+    let zones: HeartZones
 
     @State private var date = Date()
     @State private var minutes = 45
@@ -1060,7 +1062,7 @@ struct ManualWorkoutSheet: View {
     @State private var peakBpm = ""
     @State private var type = ExerciseType.treadmill.rawValue
 
-    private var mhr: Int { (useMeasuredMax && measuredMax > 0) ? measuredMax : max(1, 220 - age) }
+
 
     var body: some View {
         NavigationView {
@@ -1108,7 +1110,7 @@ struct ManualWorkoutSheet: View {
         let avg = Int(Double(avgBpm) ?? 0)
         var tz = [Double](repeating: 0, count: 6)
         if avg > 0 {
-            let z = min(max(Zones.zone(forBpm: avg, mhr: mhr), 0), 5)
+            let z = min(max(zones.classify(avg), 0), 5)
             tz[z] = dur
         }
         let rec = WorkoutRecord(date: date, duration: dur,
@@ -1240,6 +1242,7 @@ private struct CardioDraft {
 
 struct ProgressTabView: View {
     @ObservedObject var store: WorkoutStore
+    let zones: HeartZones
     @State private var showAdd = false
     @State private var drafts: [UUID: CardioDraft] = [:]
 
@@ -1308,7 +1311,7 @@ struct ProgressTabView: View {
                 .padding(18)
             }
         }
-        .sheet(isPresented: $showAdd) { ManualWorkoutSheet(store: store) }
+        .sheet(isPresented: $showAdd) { ManualWorkoutSheet(store: store, zones: zones) }
         .scrollDismissesKeyboard(.interactively)
     }
 

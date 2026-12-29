@@ -37,8 +37,8 @@ struct MetricCell: View {
 // MARK: - Live HR zone graph (colored bands + real-time HR line)
 
 struct ZoneGraphView: View {
-    let history: [Int]
-    let mhr: Int
+    let history: [Double]
+    let zones: HeartZones
     let bpm: Int?
     private let spacing: CGFloat = 3   // horizontal points per sample
 
@@ -71,7 +71,7 @@ struct ZoneGraphView: View {
                                 .stroke(Color.red, style: StrokeStyle(lineWidth: 2, lineJoin: .round))
                             if let b = bpm, !history.isEmpty {
                                 Circle().fill(Color.red).frame(width: 7, height: 7)
-                                    .position(x: contentW - 3, y: yFor(b, h))
+                                    .position(x: contentW - 3, y: yFor(zones.graphPosition(b), h))
                             }
                             Color.clear.frame(width: 1, height: h)
                                 .position(x: contentW - 0.5, y: h / 2).id("liveEdge")
@@ -87,7 +87,7 @@ struct ZoneGraphView: View {
                 .overlay(alignment: .topLeading) {
                     VStack(spacing: 0) {
                         ForEach(Array((1...5).reversed()), id: \.self) { z in
-                            Text(ZoneBarRange.text(z, mhr: mhr))
+                            Text(zones.label(z))
                                 .font(.caption2.bold().monospacedDigit())
                                 .foregroundColor(.white.opacity(0.5))
                                 .padding(.leading, 6)
@@ -101,22 +101,20 @@ struct ZoneGraphView: View {
         }
     }
 
-    private func yFor(_ bpm: Int, _ h: CGFloat) -> CGFloat {
-        let lo = Double(mhr) * 0.50      // bottom of Zone 1
-        let hi = Double(mhr) * 1.00      // top of Zone 5
-        let frac = (Double(bpm) - lo) / (hi - lo)
-        let clamped = min(max(frac, 0), 1)
-        return h - CGFloat(clamped) * h
+    private func yFor(_ position: Double, _ h: CGFloat) -> CGFloat {
+        h * (1 - CGFloat(position) / 5)
     }
 
     private func hrPath(width w: CGFloat, height h: CGFloat) -> Path {
         Path { p in
             guard history.count > 1 else { return }
             let n = history.count
+            var move = true
             for (i, bpm) in history.enumerated() {
+                if bpm < 0 { move = true; continue }
                 let x = w * CGFloat(i) / CGFloat(n - 1)
                 let y = yFor(bpm, h)
-                if i == 0 { p.move(to: CGPoint(x: x, y: y)) }
+                if move { move = false; p.move(to: CGPoint(x: x, y: y)) }
                 else { p.addLine(to: CGPoint(x: x, y: y)) }
             }
         }
@@ -125,20 +123,10 @@ struct ZoneGraphView: View {
 
 // MARK: - Time in zone bars
 
-enum ZoneBarRange {
-    /// The classifier uses a strict upper bound. Display each BPM in only one row.
-    static func text(_ zone: Int, mhr: Int) -> String {
-        let low = Zones.lowerBpm(zone: zone, mhr: mhr)
-        if zone == 5 { return "\(low)+" }
-        let last = Zones.upperBpm(zone: zone, mhr: mhr) - 1
-        return "\(low)–\(last)"
-    }
-}
-
 struct TimeInZoneView: View {
     let timeInZone: [Double]
     let currentZone: Int
-    var mhr: Int? = nil  // Omitted for old logs with unknown historical boundaries.
+    var zones: HeartZones? = nil  // Omitted for old logs with unknown historical boundaries.
 
     var body: some View {
         let longest = max(timeInZone.dropFirst().prefix(5).max() ?? 0, 1)
@@ -146,7 +134,7 @@ struct TimeInZoneView: View {
             ForEach(Array(Zones.all.reversed())) { z in
                 let seconds = timeInZone.indices.contains(z.id) ? timeInZone[z.id] : 0
                 ZoneDurationBar(label: "Z\(z.id)", seconds: seconds, scale: longest, color: z.color,
-                                active: currentZone == z.id, range: mhr.map { ZoneBarRange.text(z.id, mhr: $0) })
+                                active: currentZone == z.id, range: zones?.label(z.id))
             }
         }
     }

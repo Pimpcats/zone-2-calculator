@@ -9,6 +9,7 @@ import ActivityKit
 final class LiveActivityManager {
     private var activity: Activity<ZoneActivityAttributes>?
     private var last: ZoneActivityAttributes.ContentState?
+    private var refreshed = Date.distantPast
 
     func start(bpm: Int, zone: Int, floor: Int, ceiling: Int, status: String) {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
@@ -18,8 +19,9 @@ final class LiveActivityManager {
         do {
             activity = try Activity.request(
                 attributes: ZoneActivityAttributes(title: "Workout"),
-                content: ActivityContent(state: state, staleDate: nil),
+                content: ActivityContent(state: state, staleDate: Date().addingTimeInterval(8)),
                 pushType: nil)
+            refreshed = Date()
             last = state
         } catch {
             activity = nil
@@ -32,9 +34,10 @@ final class LiveActivityManager {
     }
 
     private func update(_ state: ZoneActivityAttributes.ContentState) {
-        guard let activity = activity, state != last else { return }   // skip redundant updates
+        guard let activity = activity, state != last || Date().timeIntervalSince(refreshed) >= 3 else { return }
+        refreshed = Date()
         last = state
-        Task { await activity.update(ActivityContent(state: state, staleDate: nil)) }
+        Task { await activity.update(ActivityContent(state: state, staleDate: Date().addingTimeInterval(8))) }
     }
 
     func end() {
@@ -96,7 +99,7 @@ final class LiveActivityManager {
         do {
             let test = try Activity.request(
                 attributes: ZoneActivityAttributes(title: "Test"),
-                content: ActivityContent(state: state, staleDate: nil),
+                content: ActivityContent(state: state, staleDate: Date().addingTimeInterval(8)),
                 pushType: nil)
             Task {
                 try? await Task.sleep(nanoseconds: 2_500_000_000)

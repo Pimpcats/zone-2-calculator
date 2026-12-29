@@ -21,38 +21,10 @@ enum Zones {
     /// Estimated max heart rate via the "220 − age" method.
     static func mhr(age: Int) -> Int { max(1, 220 - age) }
 
-    /// Returns the zone number (1...5) for a given bpm, or 0 if below Zone 1.
-    static func zone(forBpm bpm: Int, mhr: Int) -> Int {
-        let m = Double(mhr)
-        if bpm < Int(m * all[0].low) { return 0 }
-        for z in all where bpm < Int(m * z.high) { return z.id }
-        return 5
-    }
-
     static func meta(_ n: Int) -> (name: String, color: Color) {
         if n == 0 { return ("Below Zone 1", Color(white: 0.55)) }
         let z = all[n - 1]
         return (z.name, z.color)
     }
 
-    /// Lower bpm bound for a given zone number at a given MHR.
-    static func lowerBpm(zone n: Int, mhr: Int) -> Int {
-        guard n >= 1, n <= 5 else { return 0 }
-        return Int(Double(mhr) * all[n - 1].low)
-    }
-    static func upperBpm(zone n: Int, mhr: Int) -> Int {
-        guard n >= 1, n <= 5 else { return mhr }
-        return Int(Double(mhr) * all[n - 1].high)
-    }
-
-    /// Heart-Rate Reserve (Karvonen) bounds: rest + intensity% × (mhr − rest).
-    /// These shift as resting HR changes day to day, without altering max HR.
-    static func lowerBpmHRR(zone n: Int, mhr: Int, rest: Int) -> Int {
-        guard n >= 1, n <= 5, mhr > rest else { return lowerBpm(zone: n, mhr: mhr) }
-        return rest + Int(Double(mhr - rest) * all[n - 1].low)
-    }
-    static func upperBpmHRR(zone n: Int, mhr: Int, rest: Int) -> Int {
-        guard n >= 1, n <= 5, mhr > rest else { return upperBpm(zone: n, mhr: mhr) }
-        return rest + Int(Double(mhr - rest) * all[n - 1].high)
-    }
 }

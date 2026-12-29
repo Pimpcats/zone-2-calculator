@@ -113,7 +113,7 @@ final class HeartRateManager: NSObject, ObservableObject {
         if let p = peripheral { central.cancelPeripheralConnection(p) }
         peripheral = nil
         connected = false
-        bpm = nil
+        invalidateReading()
         statusText = "Strap forgotten — tap Connect to pair a new one"
     }
 
@@ -182,6 +182,7 @@ final class HeartRateManager: NSObject, ObservableObject {
         if let p = peripheral { central.cancelPeripheralConnection(p) }
         central.stopScan()
         connected = false
+        invalidateReading()
         statusText = "Disconnected"
         keepAlive.stop()
     }
@@ -265,6 +266,7 @@ final class HeartRateManager: NSObject, ObservableObject {
 
     func startDemo() {
         stopCompatScan()
+        invalidateReading()
         demoMode = true
         connected = true
         bluetoothReady = true
@@ -283,7 +285,7 @@ final class HeartRateManager: NSObject, ObservableObject {
         demoTimer?.invalidate()
         demoTimer = nil
         connected = false
-        bpm = nil
+        invalidateReading()
         statusText = "Demo stopped"
         keepAlive.stop()
     }
@@ -329,16 +331,16 @@ final class HeartRateManager: NSObject, ObservableObject {
             if now.timeIntervalSince(lastLowNotify) > 25 {
                 lastLowNotify = now
                 notify(title: "⬇️ Heart rate too low",
-                       body: "\(value) bpm — below your Zone 2 floor of \(floorBpm). Pick up the pace.",
+                       body: "\(value) bpm — below your target floor of \(floorBpm). Check your effort.",
                        kind: "zone")
-                speak("Heart rate low. Pick it up.")
+                speak("Below your target. Check your effort.")
             }
             lastHighNotify = .distantPast
         } else if value > ceilingBpm {
             if now.timeIntervalSince(lastHighNotify) > 25 {
                 lastHighNotify = now
                 notify(title: "⬆️ Heart rate too high",
-                       body: "\(value) bpm — above your Zone 3 ceiling of \(ceilingBpm). Ease off.",
+                       body: "\(value) bpm — above your target ceiling of \(ceilingBpm). Ease off.",
                        kind: "zone")
                 speak("Heart rate high. Ease off.")
             }
@@ -360,12 +362,37 @@ final class HeartRateManager: NSObject, ObservableObject {
         UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
     }
 
-    private func handle(bpm value: Int) {
-        DispatchQueue.main.async {
-            self.bpm = value
-            self.evaluate(value)
-            self.onReading?(value)
+    private var filter = HeartFilter()
+    private var expiration: DispatchWorkItem?
+
+    private func invalidateReading(reset: Bool = true) {
+        expiration?.cancel()
+        if reset { filter = HeartFilter() }
+        bpm = nil
+        onNoReading?()
+    }
+
+    // CoreBluetooth delivers on the main queue. Validate before any UI,
+    // voice alert, HRV window or recorder can consume the measurement.
+    private func publish(_ packet: HeartPacket) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard filter.accept(packet.bpm, at: now) else {
+            invalidateReading(reset: false)
+            statusText = "Checking signal — keep the strap snug"
+            return
         }
+        expiration?.cancel()
+        let timeout = DispatchWorkItem { [weak self] in
+            guard let self, !self.demoMode else { return }
+            self.invalidateReading()
+            self.statusText = "Waiting for a fresh heart rate"
+        }
+        expiration = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + HRAccumulator.measuredMaxGap + 0.1, execute: timeout)
+        bpm = packet.bpm
+        onReading?(packet.bpm)
+        if !packet.rr.isEmpty { onRR?(packet.rr) }
+        evaluate(packet.bpm)
     }
 }
 
@@ -385,6 +412,7 @@ extension HeartRateManager: CBCentralManagerDelegate {
                 central.connect(p, options: nil)
             }
         case .poweredOff:
+            invalidateReading()
             DispatchQueue.main.async { self.statusText = "Bluetooth is off"; self.connected = false }
         case .unauthorized:
             DispatchQueue.main.async { self.statusText = "Bluetooth permission denied" }
@@ -447,8 +475,7 @@ extension HeartRateManager: CBCentralManagerDelegate {
         let work = DispatchWorkItem { [weak self] in
             guard let self = self, self.connected, p == self.peripheral else { return }
             if Date().timeIntervalSince(self.lastPacket) > 7 {
-                self.bpm = nil
-                self.onNoReading?()
+                self.invalidateReading()
                 self.statusText = "Connected, but no heart-rate data — wet the strap contacts and wear it snugly"
                 p.discoverServices([self.hrService])   // re-subscribe in case notifications dropped
             }
@@ -463,7 +490,7 @@ extension HeartRateManager: CBCentralManagerDelegate {
         guard peripheral == self.peripheral else { return } // ignore non-primary devices
         DispatchQueue.main.async {
             self.connected = false
-            self.bpm = nil
+            self.invalidateReading()
             self.statusText = "Strap disconnected — retrying…"
             self.onDisconnect?()
         }
@@ -505,8 +532,11 @@ extension HeartRateManager: CBPeripheralDelegate {
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard characteristic.uuid == hrMeasurement,
-              let data = characteristic.value, data.count >= 2 else { return }
+        guard characteristic.uuid == hrMeasurement else { return }
+        guard error == nil, let data = characteristic.value, data.count >= 2 else {
+            if peripheral == self.peripheral && !demoMode { invalidateReading() }
+            return
+        }
         let bytes = [UInt8](data)
         let flags = bytes[0]
 
@@ -516,64 +546,21 @@ extension HeartRateManager: CBPeripheralDelegate {
             if peripheral != self.peripheral { return }   // testing the live strap: keep streaming
         }
 
-        // Sensor-contact bits: 0x04 = contact reporting supported, 0x02 = skin contact detected.
-        let contactSupported = flags & 0x04 != 0
-        let inContact = flags & 0x02 != 0
+        guard peripheral == self.peripheral, !demoMode, connected else { return }
         lastPacket = Date()
-        let name = peripheral.name ?? "strap"
-        DispatchQueue.main.async {
-            if contactSupported && !inContact {
-                self.statusText = "No skin contact — wet the strap contacts and tighten it"
-            } else if self.statusText.hasPrefix("No skin contact") || self.statusText.hasPrefix("Connected, but no")
-                        || self.statusText.hasPrefix("Strap isn't detecting") {
-                self.statusText = "Connected to \(name)"
-            }
-        }
-        if contactSupported && !inContact {
-            DispatchQueue.main.async { self.bpm = nil; self.onNoReading?() }
+        guard let packet = HeartPacket.decode(bytes) else {
+            invalidateReading()
+            statusText = flags & 0x06 == 0x04
+                ? "No skin contact — wet the strap contacts and tighten it"
+                : "Waiting for a valid heartbeat"
             return
         }
-
-        // Passive confirmation: our pinned strap is sending R-R during normal use.
-        if flags & 0x10 != 0 && !pinnedRRSupported {
+        if !packet.rr.isEmpty && !pinnedRRSupported {
             pinnedRRSupported = true
             UserDefaults.standard.set(true, forKey: "pinnedRRSupported")
         }
-
-        var idx = 1
-        let value: Int
-        if flags & 0x01 != 0, idx + 1 < bytes.count {
-            value = Int(bytes[idx]) | (Int(bytes[idx + 1]) << 8); idx += 2   // 16-bit HR
-        } else {
-            value = Int(bytes[idx]); idx += 1                                 // 8-bit HR
-        }
-        if flags & 0x08 != 0 { idx += 2 }   // skip energy-expended field if present
-        // R-R intervals (uint16 LE, units of 1/1024 s) when bit 4 is set
-        var rrs: [Double] = []
-        if flags & 0x10 != 0 {
-            while idx + 1 < bytes.count {
-                let raw = Int(bytes[idx]) | (Int(bytes[idx + 1]) << 8)
-                rrs.append(Double(raw) / 1024.0 * 1000.0)   // → milliseconds
-                idx += 2
-            }
-            if !rrs.isEmpty { let out = rrs; DispatchQueue.main.async { self.onRR?(out) } }
-        }
-        var bpmValue = value
-        if bpmValue == 0 {
-            // Some straps report HR 0 while still sending beat timing — derive BPM from it.
-            let valid = rrs.filter { $0 >= 300 && $0 <= 2000 }
-            if !valid.isEmpty {
-                bpmValue = Int((60000.0 / (valid.reduce(0, +) / Double(valid.count))).rounded())
-            }
-        }
-        if bpmValue == 0 {   // connected, but the strap can't detect a heartbeat at all
-            DispatchQueue.main.async {
-                self.bpm = nil
-                self.onNoReading?()
-                self.statusText = "Strap isn't detecting your heartbeat — wet the contacts, tighten it, or replace the battery"
-            }
-            return
-        }
-        handle(bpm: bpmValue)
+        let message = "Connected to \(peripheral.name ?? "strap")"
+        if statusText != message { statusText = message }
+        publish(packet)
     }
 }

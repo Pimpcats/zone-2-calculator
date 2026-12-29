@@ -23,28 +23,41 @@ private func zoneColor(_ zone: Int) -> Color {
 
 private func statusText(_ s: String, ceiling: Int, floor: Int) -> String {
     switch s {
-    case "low": return "Too low — pick it up"
+    case "low": return "Below target"
     case "high": return "Too high — ease off"
     default: return "In zone (\(floor)–\(ceiling))"
     }
 }
 
 struct ZoneLiveActivity: Widget {
+    private func missing(_ context: ActivityViewContext<ZoneActivityAttributes>) -> Bool {
+        context.isStale || context.state.bpm == 0
+    }
+    private func shownZone(_ context: ActivityViewContext<ZoneActivityAttributes>) -> Int {
+        missing(context) ? 0 : context.state.zone
+    }
+    private func reading(_ context: ActivityViewContext<ZoneActivityAttributes>) -> String {
+        missing(context) ? "—" : String(context.state.bpm)
+    }
+    private func message(_ context: ActivityViewContext<ZoneActivityAttributes>) -> String {
+        missing(context) ? "Waiting for heart rate" : statusText(context.state.status, ceiling: context.state.ceiling, floor: context.state.floor)
+    }
+
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: ZoneActivityAttributes.self) { context in
             // Lock Screen / banner
             HStack(spacing: 14) {
-                Image(systemName: "heart.fill").foregroundColor(zoneColor(context.state.zone))
+                Image(systemName: "heart.fill").foregroundColor(zoneColor(shownZone(context)))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("\(context.state.bpm) bpm")
+                    Text(reading(context) + " bpm")
                         .font(.system(size: 30, weight: .bold, design: .rounded))
-                    Text(statusText(context.state.status, ceiling: context.state.ceiling, floor: context.state.floor))
+                    Text(message(context))
                         .font(.caption).foregroundColor(.secondary)
                 }
                 Spacer()
-                Text(context.state.zone == 0 ? "—" : "Z\(context.state.zone)")
+                Text(shownZone(context) == 0 ? "—" : "Z\(shownZone(context))")
                     .font(.system(size: 28, weight: .heavy))
-                    .foregroundColor(zoneColor(context.state.zone))
+                    .foregroundColor(zoneColor(shownZone(context)))
             }
             .padding()
             .activityBackgroundTint(Color.black.opacity(0.6))
@@ -52,24 +65,24 @@ struct ZoneLiveActivity: Widget {
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Label("\(context.state.bpm)", systemImage: "heart.fill")
-                        .foregroundColor(zoneColor(context.state.zone))
+                    Label(reading(context), systemImage: "heart.fill")
+                        .foregroundColor(zoneColor(shownZone(context)))
                         .font(.title3.bold())
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    Text(context.state.zone == 0 ? "—" : "Zone \(context.state.zone)")
+                    Text(shownZone(context) == 0 ? "—" : "Zone \(shownZone(context))")
                         .font(.title3.bold())
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    Text(statusText(context.state.status, ceiling: context.state.ceiling, floor: context.state.floor))
+                    Text(message(context))
                         .font(.caption).foregroundColor(.secondary)
                 }
             } compactLeading: {
-                Image(systemName: "heart.fill").foregroundColor(zoneColor(context.state.zone))
+                Image(systemName: "heart.fill").foregroundColor(zoneColor(shownZone(context)))
             } compactTrailing: {
-                Text("\(context.state.bpm)").foregroundColor(zoneColor(context.state.zone))
+                Text(reading(context)).foregroundColor(zoneColor(shownZone(context)))
             } minimal: {
-                Text("\(context.state.bpm)").foregroundColor(zoneColor(context.state.zone))
+                Text(reading(context)).foregroundColor(zoneColor(shownZone(context)))
             }
         }
     }
