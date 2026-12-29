@@ -10,13 +10,17 @@ struct RepCounter: View {
     var body: some View {
         VStack(spacing: 9) {
             HStack(spacing: 6) {
-                HStack(spacing: 4) {
-                    TextField("Weight", text: $draft.load)
-                        .keyboardType(.decimalPad).focused($typing)
-                        .font(.headline.monospacedDigit()).frame(maxWidth: 88, minHeight: 42)
-                        .accessibilityLabel("Weight used, in pounds. Optional.")
-                    Text("lb").font(.subheadline).foregroundColor(ZA.muted)
-                }.padding(.horizontal, 10).background(ZA.panel, in: RoundedRectangle(cornerRadius: 13))
+                if !move.isHomeGlute {
+                    HStack(spacing: 4) {
+                        TextField("Weight", text: $draft.load)
+                            .keyboardType(.decimalPad).focused($typing)
+                            .font(.headline.monospacedDigit()).frame(maxWidth: 88, minHeight: 42)
+                            .accessibilityLabel("Weight used, in pounds. Optional.")
+                        Text("lb").font(.subheadline).foregroundColor(ZA.muted)
+                    }.padding(.horizontal, 10).background(ZA.panel, in: RoundedRectangle(cornerRadius: 13))
+                } else {
+                    Image(systemName: "timer").foregroundColor(ZA.muted)
+                }
                 Spacer(minLength: 2)
                 if typing {
                     Button("Done") { typing = false }.frame(minHeight: 44)
@@ -37,7 +41,7 @@ struct RepCounter: View {
                     .font(.caption).foregroundColor(ZA.orange)
             }
             if !typing {
-                if move.id != "plank" {
+                if move.unit != "sec" {
                     // Each tap records all reps through that number. A repeat tap undoes one.
                     ScrollViewReader { proxy in
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -65,7 +69,7 @@ struct RepCounter: View {
                     }
                 }
                 HStack {
-                    Text(move.id == "plank" ? "Adjust seconds held" : "Tap the last rep completed")
+                    Text(move.unit == "sec" ? "Adjust seconds" : "Tap the last rep completed")
                         .font(.caption).foregroundColor(ZA.muted)
                     Spacer()
                     Button("Use \(goal) \(move.unit)") { mark(goal) }
@@ -75,7 +79,7 @@ struct RepCounter: View {
         }
     }
 
-    private var unit: String { move.id == "plank" ? "second" : "rep" }
+    private var unit: String { move.unit == "sec" ? "second" : "rep" }
     private func mark(_ count: Int) {
         draft.mark(count)
         UISelectionFeedbackGenerator().selectionChanged()
@@ -103,7 +107,7 @@ struct LiveSetList: View {
             VStack(spacing: 5) {
                 HStack {
                     Text("Set").frame(width: 28)
-                    Text("lb").frame(maxWidth: .infinity)
+                    Text(move.isHomeGlute ? "" : "lb").frame(maxWidth: .infinity)
                     Text(move.unit).frame(width: 123)
                     Text("Done").frame(width: 42)
                 }.font(.caption.weight(.semibold)).foregroundColor(ZA.muted)
@@ -132,24 +136,30 @@ private struct LiveSetRow: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
                 Text("\(slot + 1)").font(.subheadline.bold()).frame(width: 28)
-                TextField("—", text: Binding(
-                    get: { typing ? writing : value.load },
-                    set: { raw in
-                        writing = raw
-                        var updated = value
-                        updated.load = raw
-                        if updated.validLoad || !done { change(updated) }
+                if !move.isHomeGlute {
+                    TextField("—", text: Binding(
+                        get: { typing ? writing : value.load },
+                        set: { raw in
+                            writing = raw
+                            var updated = value
+                            updated.load = raw
+                            if updated.validLoad || !done { change(updated) }
+                        }
+                    ))
+                    .keyboardType(.decimalPad).multilineTextAlignment(.center)
+                    .focused($typing).textFieldStyle(.plain)
+                    .font(.subheadline.bold().monospacedDigit()).minimumScaleFactor(0.7)
+                    .frame(minWidth: 40, maxWidth: .infinity, minHeight: 40)
+                    .background(ZA.ink.opacity(0.6), in: RoundedRectangle(cornerRadius: 10))
+                    .onChange(of: typing) { focused in
+                        if focused { writing = value.load }
                     }
-                ))
-                .keyboardType(.decimalPad).multilineTextAlignment(.center)
-                .focused($typing).textFieldStyle(.plain)
-                .font(.subheadline.bold().monospacedDigit()).minimumScaleFactor(0.7)
-                .frame(minWidth: 40, maxWidth: .infinity, minHeight: 40)
-                .background(ZA.ink.opacity(0.6), in: RoundedRectangle(cornerRadius: 10))
-                .onChange(of: typing) { focused in
-                    if focused { writing = value.load }
+                    .accessibilityLabel("Pounds for set \(slot + 1)")
+                } else {
+                    Text(move.sideLabel(slot: slot) ?? "")
+                        .font(.subheadline.bold()).foregroundColor(ZA.lilac).lineLimit(1)
+                        .minimumScaleFactor(0.7).frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .accessibilityLabel("Pounds for set \(slot + 1)")
                 HStack(spacing: 0) {
                     Button { count(value.reps - 1) } label: {
                         Image(systemName: "minus").frame(width: 39, height: 42)

@@ -48,6 +48,11 @@ struct ExerciseDiagram: View {
         case "crunch": return "Curl your ribs down toward your hips."
         case "bug": return "Lie on your back with knees raised. Lower opposite arm and leg, return and switch sides."
         case "plank": return "Elbows under shoulders. Lift your knees and hold a straight line from shoulders to heels."
+        case "home.side": return "Lie on your side with the lower knee bent. Keep your hips stacked and lift the straight top leg. Repeat on both sides."
+        case "home.kick": return "Start on hands and knees. Keep one knee bent at a right angle and lift the heel until the thigh is level with your torso. Switch sides."
+        case "home.sumo": return "Stand with feet wide and toes turned out. Lower your hips between your knees, keeping knees in line with toes. Stand back up."
+        case "home.hydrant": return "Start on hands and knees. Lift one bent knee out to the side, keeping your hips level. Lower and switch sides."
+        case "home.bridge": return "Lie on your back with knees bent and feet wide. Lift your hips and gently press your knees apart. Keep both feet planted."
         default: return "Exercise diagram"
         }
     }
@@ -226,10 +231,118 @@ private struct PoseArt {
         p.oval(dark, 2.6, -13, 0.85, 0.85)
     }
 
+    private func sideRaise(_ finish: Bool) {
+        line(pad, 4, 7, 99, 143, 99)
+        taper(far, 76, 85, 97, 93, 8, 5)
+        taper(far, 97, 93, 123, 84, 5, 3)
+        shoe(123, 84, 25)
+        arm(40, 89, 20, 93, 25, 82)
+        at(40, 77, -90).front(0, 0, 0, 36, .glute)
+        arm(40, 65, 56, 76, 55, 95)
+        if finish {
+            leg(76, 69, 102, 53, 128, 37, -30, .glute)
+            arrow(115, 70, 115, 55)
+        } else {
+            leg(76, 69, 105, 70, 134, 71, 0, .glute)
+        }
+    }
+
+    private func donkeyKick(_ finish: Bool) {
+        line(pad, 4, 6, 96, 143, 96)
+        line(shade, 6, 109, 53, 109, 87, 117, 87)
+        taper(far, 67, 55, 67, 88, 8, 5)
+        taper(far, 67, 88, 37, 88, 5, 3)
+        shoe(37, 88, 180)
+        profile(102, 57, 60, 57, 87, .glute)
+        arm(101, 57, 101, 75, 101, 92)
+        line(skin, 4, 101, 92, 109, 92)
+        if finish {
+            leg(60, 57, 27, 57, 27, 27, 180, .glute)
+            arrow(12, 67, 12, 44)
+        } else {
+            leg(60, 57, 60, 90, 30, 90, 180, .glute)
+        }
+    }
+
+    private func sumoSquat(_ finish: Bool) {
+        let shoulders: CGFloat = finish ? 51 : 29
+        let hips: CGFloat = finish ? 77 : 55
+        let knee: CGFloat = finish ? 31 : 19
+        line(pad, 4, 16, 106, 134, 106)
+        front(75, shoulders, 75, hips, .glute)
+        for side in [CGFloat(-1), CGFloat(1)] {
+            frontLeg(75 + side*8, hips, 75 + side*knee, 77, 75 + side*28, 99, side)
+            oval(focus, 75 + side*12, hips, 4, 5)
+            line(lime, 6, 75 + side*30, 101, 75 + side*38, 101)
+            line(sole, 1.5, 75 + side*27, 104, 75 + side*40, 104)
+            arm(75 + side*12, shoulders, 75 + side*19, shoulders+14, 75 + side*2, shoulders+5)
+        }
+        if finish {
+            arrow(28, 37, 28, 58)
+            arrow(122, 37, 122, 58)
+        }
+    }
+
+    /// A rear three-quarter view separates the lateral knee lift from the kickback.
+    private func hydrant(_ finish: Bool) {
+        shape(plate, 9, 82, 56, 63, 145, 91, 104, 110)
+        line(pad, 3, 9, 82, 104, 110, 145, 91)
+        arm(63, 42, 63, 59, 63, 76)
+        line(skin, 4, 63, 76, 57, 74)
+        if finish {
+            taper(fabric, 91, 54, 111, 39, 8, 5)
+            taper(fabric, 111, 39, 130, 52, 5, 3)
+            shoe(130, 52, 29)
+            arrow(115, 81, 124, 65)
+        } else {
+            taper(fabric, 91, 54, 91, 84, 8, 5)
+            taper(fabric, 91, 84, 110, 93, 5, 3)
+            shoe(110, 93, 25)
+        }
+        taper(skin, 54, 46, 82, 57, 11, 9)
+        shape(lime, 43, 51, 63, 37, 76, 46, 59, 60)
+        line(lime, 8, 46, 50, 63, 42)
+        arm(46, 51, 46, 68, 46, 85)
+        line(skin, 4, 46, 85, 39, 83)
+        oval(skin, 39, 44, 7, 8)
+        oval(hair, 42, 41, 9, 8)
+        oval(hair, 44, 33, 5, 5)
+        line(fabric, 15, 77, 61, 91, 54)
+        oval(focus, 91, 54, 8, 7)
+        taper(far, 77, 61, 77, 91, 8, 5)
+        taper(far, 77, 91, 96, 100, 5, 3)
+        shoe(96, 100, 25)
+    }
+
+    /// The two planted feet stay fixed while the knees separate in depth.
+    private func wideBridge(_ finish: Bool) {
+        shape(plate, 6, 88, 33, 72, 144, 88, 117, 106)
+        line(pad, 3, 6, 88, 117, 106, 144, 88)
+        let x: CGFloat = finish ? 70 : 74
+        let y: CGFloat = finish ? 66 : 88
+        let farKnee: CGFloat = finish ? 119 : 107
+        taper(far, x+10, y-7, farKnee, 45, 8, 5)
+        taper(far, farKnee, 45, 115, 84, 5, 3)
+        shoe(115, 84, 0)
+        profile(38, 80, x, y, -89, .glute)
+        leg(x, y, finish ? 95 : 89, 56, 96, 96, 0, .glute)
+        arm(38, 82, 52, 90, 68, 95)
+        if finish {
+            arrow(73, 90, 73, 78)
+            arrow(124, 35, 136, 25)
+            arrow(86, 33, 74, 43)
+        }
+    }
+
     /// The two 150 × 114 panels share a ground line. Each pose is drawn from the
     /// equipment behind the athlete out to the handles and direction cues.
     func draw(_ id: String, _ finish: Bool) {
         switch id {
+        case "home.side": sideRaise(finish)
+        case "home.kick": donkeyKick(finish)
+        case "home.sumo": sumoSquat(finish)
+        case "home.hydrant": hydrant(finish)
+        case "home.bridge": wideBridge(finish)
         case "thrust":
             line(steel, 5, 11, 106, 139, 106)
             line(steel, 4, 23, 104, 23, 66, 43, 66, 43, 104)

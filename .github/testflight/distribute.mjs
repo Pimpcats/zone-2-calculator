@@ -13,7 +13,7 @@ const API = 'https://api.appstoreconnect.apple.com';
 const NOTES = 'Try the Wednesday home glute workout in Today, follow the timer or open the exercise videos, then check saved sets and weights in Progress. Try the Zone 2 and All Zones views during cardio.';
 const pending = new Set(['WAITING_FOR_BETA_REVIEW', 'IN_BETA_REVIEW']);
 const approved = new Set(['BETA_APPROVED', 'READY_FOR_BETA_TESTING', 'IN_BETA_TESTING']);
-const log = message => console.log('[Beta] ' + message);
+const log = message => { if (!process.env.NODE_TEST_CONTEXT) console.log('[Beta] ' + message); };
 
 function client() {
   const { ASC_ISSUER_ID: iss, ASC_KEY_ID: kid, ASC_KEY_P8: pem } = process.env;

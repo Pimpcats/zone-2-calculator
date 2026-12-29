@@ -15,7 +15,7 @@ final class RoutineTests: XCTestCase {
     }
 
     func testRoutineUsesTheExerciseOrderTargetsAndUnitsFromThePlan() {
-        XCTAssertEqual(GymFocus.schedule, [.glutes, .upper, .light, .core, .glutes, .core, .rest])
+        XCTAssertEqual(GymFocus.schedule, [.glutes, .upper, .glutes, .core, .glutes, .core, .rest])
         XCTAssertEqual(GymMove.lower.map(\.id), ["thrust", "press", "abduction", "curl"])
         XCTAssertEqual(GymFocus.light.moves.map(\.id), GymMove.lower.map(\.id))
         XCTAssertEqual(GymMove.upper.map(\.id), ["chest", "pull", "shoulders", "row"])
@@ -29,15 +29,16 @@ final class RoutineTests: XCTestCase {
         XCTAssertTrue(moves.allSatisfy { !$0.instruction.isEmpty && !$0.sensation.isEmpty })
     }
 
-    func testFourWeeksOfSetsAndCardioKeepWednesdayLightAndSundayFree() {
+    func testFourWeeksOfSetsAndCardioKeepWednesdayAtHomeAndSundayFree() {
         let book = GymBook(anchor: date(6, 1))
         for week in 1...4 {
             let monday = (week - 1) * 7 + 1
             let days = (0..<7).map { book.day(date(6, monday + $0), cal) }
             XCTAssertEqual(days.map(\.focus), GymFocus.schedule)
-            XCTAssertEqual(days.map(\.planned), week == 1 ? [4, 4, 4, 3, 4, 3, 0] : [7, 8, 4, 6, 7, 6, 0])
+            XCTAssertEqual(days.map(\.planned), week == 1 ? [4, 4, 10, 3, 4, 3, 0] : [7, 8, 10, 6, 7, 6, 0])
             XCTAssertEqual(GymMove.lower.map { days[0].total($0) }, week == 1 ? [1, 1, 1, 1] : [2, 2, 1, 2])
-            XCTAssertEqual(GymMove.lower.map { days[2].total($0) }, [1, 1, 1, 1])
+            XCTAssertTrue(days[2].plan.isOriginalHomeGlutes)
+            XCTAssertEqual(days[2].moves.map { days[2].total($0) }, [2, 2, 1, 2, 3])
             let minutes = [15, 20, 25, 30][week - 1]
             XCTAssertEqual(days.map { $0.minutes(override: 0) }, [minutes, minutes, 0, minutes, minutes, minutes, 0])
             XCTAssertEqual(days.map { $0.minutes(override: 45) }, [45, 45, 0, 45, 45, 45, 0])

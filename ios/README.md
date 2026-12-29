@@ -29,7 +29,19 @@ rep counts and weights survive a switch between exercises or closing the guide.
 appear. Strength changes save immediately. Cardio edits have inline Save and Cancel
 controls. The strength log is local and outside the cardio backup and Apple Health.
 
-Week one uses one set per exercise. Repeat a week as needed. Starting in week two,
+### Wednesday home workout
+
+Wednesday defaults to **Home glutes** every week. Existing logs, changes and weekly overrides are preserved.
+**Start intervals** gives five seconds to get ready, then follows getfitbyivana’s
+[16:16 workout](https://www.youtube.com/watch?v=Ca0vcRmKToc) with 13 minutes of movement and 1:50 of rests
+and side changes. Spoken cues can be muted. The timer works offline, logs each completed
+set and pauses when you leave. Edit the saved seconds in Today. The 3 bridge rows run back to back.
+**Play video** streams the creator’s matching beeps-only edition. **YouTube** opens the supplied original.
+Watching alone doesn’t mark any sets complete. Use the checks to log what you did.
+Choose **Preset → Home glutes** on another day to swap an untouched session.
+If you change the order, duration or set count, the regular workout guide follows those edits.
+
+Week one of the gym program uses one set per exercise. Repeat a week as needed. Starting in week two,
 the plan adds sets except on light days and for hip abduction. After week four the
 training load stays at week four while menus cycle. Suggested cardio starts at 15
 minutes and rises by five minutes per week up to 30. Cardio opened from Today lets
@@ -134,3 +146,17 @@ and future updates are a single tap in AltStore — no cable:
    Tap **Test alert** first to confirm notifications come through.
 
 *Training aid, not a medical device.*
+
+
+### Private TestFlight releases
+
+Main iOS changes run the signed TestFlight workflow. Keep marketing version 1.1.14 fixed for
+this testing cycle. Build numbers use the signing workflow run and attempt. When changing
+marketing versions update the signing workflow and the distributor version together.
+The separate **Distribute TestFlight beta** workflow checks successful main uploads after
+signing and every 30 minutes. It only targets the private Zone Alert Beta group. It leaves
+an existing review intact and waits to request the next one. Approval is controlled by Apple.
+If review is rejected, inspect the feedback in App Store Connect and address it in a new build.
+For an immediate recheck, run the distribution workflow on main. It does not re-upload a binary.
+See the last workflow step for live results. Local distribution tests use Node 22 or later
+and run with `node --test .github/testflight/distribute.test.mjs`.

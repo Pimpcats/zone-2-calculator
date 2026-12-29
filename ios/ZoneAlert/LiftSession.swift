@@ -11,14 +11,20 @@ struct MoveGuide: View {
             VStack(alignment: .leading, spacing: 17) {
                 Text(move.name).font(.system(.largeTitle, design: .rounded).bold())
                 Text("\(day.total(move)) × \(day.target(move))").font(.title3.bold()).foregroundColor(day.focus.tint)
-                MoveForm(move: move)
-                ForEach(Array(day.sets.filter { $0.move == move.id }.enumerated()), id: \.offset) { n, entry in
-                    LabeledContent("Set \(n + 1)", value: entry.description(for: move))
+                MoveForm(move: move, slot: day.firstOpen(move) ?? 0)
+                ForEach(0..<day.total(move), id: \.self) { slot in
+                    if let entry = day.entry(move, slot: slot) {
+                        LabeledContent(move.sideLabel(slot: slot) ?? "Set \(slot + 1)", value: entry.description(for: move))
+                    }
                 }
                 if let logged = studio.book.latest(move, before: day.date) {
                     Text("Last time · " + logged.description(for: move)).foregroundColor(ZA.muted)
                 }
-                Text("Rest for 1–2 minutes between sets. Finish with two good reps left. After two sessions at the top of the range with good form, try the smallest weight increase.")
+                if move.isHomeGlute {
+                    Text("In the video, take 10 seconds to switch sides and 20 seconds between exercises. Pause longer whenever you need to.")
+                } else if move.usesLoad {
+                    Text("Rest for 1–2 minutes between sets. Finish with two good reps left. After two sessions at the top of the range with good form, try the smallest weight increase.")
+                }
                 Text("Stop if you feel sharp pain, joint pain or back pain.").foregroundColor(ZA.orange)
             }.frame(maxWidth: .infinity, alignment: .leading).padding(19)
         }
@@ -30,12 +36,18 @@ struct MoveGuide: View {
 
 private struct MoveForm: View {
     let move: GymMove
+    let slot: Int
+    @State private var playing: WorkoutClip?
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if move.isCustom {
                 Label("Custom exercise", systemImage: "dumbbell.fill")
                     .font(.headline).foregroundColor(ZA.lilac)
             } else {
+                if let cue = move.intervalCue {
+                    Text(cue).font(.subheadline).foregroundColor(ZA.muted)
+                    HomeGlutesVideo(playing: $playing, move: move, slot: slot)
+                }
                 ExerciseDiagram(id: move.id)
                 Text(move.instruction)
                 VStack(alignment: .leading, spacing: 6) {
@@ -129,14 +141,18 @@ struct LiftSession: View {
                 Text(time(warmUntil == nil ? 300 : seconds(to: warmUntil)))
                     .font(.system(size: 62, weight: .bold, design: .rounded)).monospacedDigit()
             }.frame(maxWidth: .infinity).padding(.vertical, 18).studioTile()
-            Text("Use light weights at first. Stop each set with about two good reps left. Stop exercising if you feel sharp pain, joint pain or back pain.")
+            Text(day.moves.allSatisfy(\.isHomeGlute)
+                 ? "Use a comfortable range of motion. Stop if you feel sharp pain, joint pain or back pain."
+                 : "Use light weights at first. Stop each set with about two good reps left. Stop exercising if you feel sharp pain, joint pain or back pain.")
                 .foregroundColor(ZA.muted)
         }
     }
 
     @ViewBuilder private func workout(_ move: GymMove) -> some View {
+        let slot = day.firstOpen(move) ?? 0
         HStack {
-            Text("Set \((day.firstOpen(move) ?? 0) + 1) of \(day.total(move))").studioCaption(day.focus.tint)
+            Text("Set \(slot + 1) of \(day.total(move))").studioCaption(day.focus.tint)
+            if let side = move.sideLabel(slot: slot) { Text(side).studioCaption(ZA.lilac) }
             Spacer()
             if day.pending.count > 1 {
                 Menu {
@@ -148,15 +164,16 @@ struct LiftSession: View {
             }
         }
         Text(move.name).font(.system(.title, design: .rounded).bold())
-        LiftTargets(date: date, move: move)
+        LiftTargets(date: date, move: move).disabled(startHold != nil)
         if day.count(move) > 0 {
             LiveSetList(date: date, move: move, completedOnly: true, skipCurrent: true)
+                .disabled(startHold != nil)
         }
-        MoveForm(move: move)
+        MoveForm(move: move, slot: slot)
         if let previous = studio.book.latest(move, before: date) {
             Text("Last time · " + previous.description(for: move)).font(.subheadline).foregroundColor(ZA.muted)
         }
-        if day.focus == .light {
+        if day.focus == .light && move.usesLoad {
             Text("Light day · Reduce the weight and keep this easy.").font(.subheadline.bold()).foregroundColor(ZA.orange)
         }
     }
@@ -222,7 +239,7 @@ struct LiftSession: View {
     }
 
     @ViewBuilder private func inputs(_ move: GymMove) -> some View {
-        if move.id == "plank" {
+        if move.unit == "sec" {
             Button {
                 if let startHold {
                     let held = min(day.goal(move), Int(Date().timeIntervalSince(startHold)))
@@ -231,8 +248,8 @@ struct LiftSession: View {
                 } else { clock = Date(); startHold = clock }
             } label: {
                 if let startHold {
-                    Label("End hold · \(seconds(to: startHold.addingTimeInterval(Double(day.goal(move)))))s", systemImage: "stop.fill")
-                } else { Label("Start \(day.goal(move))s hold", systemImage: "timer") }
+                    Label("Stop · \(seconds(to: startHold.addingTimeInterval(Double(day.goal(move)))))s", systemImage: "stop.fill")
+                } else { Label("Start \(day.goal(move))s timer", systemImage: "timer") }
             }.frame(minHeight: 44)
         }
         RepCounter(move: move, goal: day.goal(move), draft: counter(move))
@@ -253,7 +270,7 @@ struct LiftSession: View {
         clock = Date()
         if warmUntil != nil && seconds(to: warmUntil) == 0 { finishWarmUp(); signal() }
         if restUntil != nil && rest == 0 { restUntil = nil; signal() }
-        if let startHold, let move = current, move.id == "plank",
+        if let startHold, let move = current, move.unit == "sec",
            clock.timeIntervalSince(startHold) >= Double(day.goal(move)) {
             counter(move).wrappedValue.mark(day.goal(move))
             self.startHold = nil

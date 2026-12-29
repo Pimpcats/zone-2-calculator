@@ -10,7 +10,7 @@ struct LiftTargets: View {
     @FocusState private var typing: Bool
     @State private var input = ""
     private var mass: String { GymDraft.format(day.prescription(move)?.pounds) }
-    private var unit: String { move.id == "plank" ? "Seconds" : (move.id == "bug" ? "Per side" : "Reps") }
+    private var unit: String { move.unit == "sec" ? "Seconds" : (move.id == "bug" ? "Per side" : "Reps") }
 
     var body: some View {
         VStack(spacing: 6) {
@@ -25,26 +25,28 @@ struct LiftTargets: View {
                     update { $0.reps = count }
                 }
             }
-            HStack {
-                Text("Target weight").foregroundColor(ZA.muted)
-                Spacer()
-                TextField("Optional", text: Binding(
-                    get: { typing ? input : mass },
-                    set: { text in
-                        input = text
-                        let draft = GymDraft(load: text)
-                        if draft.validLoad { update { $0.pounds = draft.pounds } }
-                    }
-                )).keyboardType(.decimalPad).multilineTextAlignment(.trailing)
-                    .focused($typing).onChange(of: typing) { editing in if editing { input = mass } }
-                    .frame(width: 76, height: 35).padding(.horizontal, 8)
-                    .background(ZA.ink.opacity(0.7), in: RoundedRectangle(cornerRadius: 9))
-                    .accessibilityLabel("Target pounds for \(move.name)")
-                Text("lb")
-                if typing { Button("Done") { typing = false }.disabled(!GymDraft(load: input).validLoad) }
-            }.font(.subheadline)
-            if typing && !GymDraft(load: input).validLoad {
-                Text("Enter a positive weight below 10,000 lb or leave blank.").font(.caption).foregroundColor(ZA.orange)
+            if !move.isHomeGlute {
+                HStack {
+                    Text("Target weight").foregroundColor(ZA.muted)
+                    Spacer()
+                    TextField("Optional", text: Binding(
+                        get: { typing ? input : mass },
+                        set: { text in
+                            input = text
+                            let draft = GymDraft(load: text)
+                            if draft.validLoad { update { $0.pounds = draft.pounds } }
+                        }
+                    )).keyboardType(.decimalPad).multilineTextAlignment(.trailing)
+                        .focused($typing).onChange(of: typing) { editing in if editing { input = mass } }
+                        .frame(width: 76, height: 35).padding(.horizontal, 8)
+                        .background(ZA.ink.opacity(0.7), in: RoundedRectangle(cornerRadius: 9))
+                        .accessibilityLabel("Target pounds for \(move.name)")
+                    Text("lb")
+                    if typing { Button("Done") { typing = false }.disabled(!GymDraft(load: input).validLoad) }
+                }.font(.subheadline)
+                if typing && !GymDraft(load: input).validLoad {
+                    Text("Enter a positive weight below 10,000 lb or leave blank.").font(.caption).foregroundColor(ZA.orange)
+                }
             }
         }
     }
@@ -76,6 +78,7 @@ struct LiftTargets: View {
 struct ExerciseCard: View {
     let day: GymDay
     let move: GymMove
+    @Binding var playing: WorkoutClip?
     @EnvironmentObject private var studio: Studio
     private var locked: Bool { day.protectedCount(move) > 0 }
     private var previous: GymSet? { studio.book.latest(move, before: day.date) }
@@ -101,6 +104,12 @@ struct ExerciseCard: View {
                         .foregroundColor(ZA.orange).accessibilityLabel("Remove \(move.name)")
                 }
             }.buttonStyle(.plain)
+            if let cue = move.intervalCue {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(cue).font(.subheadline).foregroundColor(ZA.muted)
+                    HomeGlutesVideo(playing: $playing, move: move, slot: day.firstOpen(move) ?? 0)
+                }
+            }
             LiftTargets(date: day.date, move: move)
             if !Calendar.current.isDateInTomorrowOrLater(day.date) {
                 Divider()

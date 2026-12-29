@@ -10,6 +10,8 @@ struct TodayView: View {
     @AppStorage("za.meals") private var meals = true
     @State private var preview: Date?
     @State private var session: SessionDate?
+    @State private var timedSession: SessionDate?
+    @State private var playing: WorkoutClip?
     @State private var planSettings = false
     @FocusState private var naming: Bool
     @State private var showCardio = false
@@ -66,7 +68,10 @@ struct TodayView: View {
             .scrollDismissesKeyboard(.interactively)
             .toolbar(.hidden, for: .navigationBar)
             .onChange(of: studio.now) { _ in preview = nil }
-            .onChange(of: shown) { _ in priorPlan = nil; naming = false }
+            .onChange(of: shown) { _ in priorPlan = nil; naming = false; playing = nil }
+            .fullScreenCover(item: $timedSession) { visit in
+                HomeGlutesPlayer(date: visit.id)
+            }
             .fullScreenCover(item: $session, onDismiss: {
                 if studio.openCardioAfterStrength {
                     studio.openCardioAfterStrength = false
@@ -166,6 +171,31 @@ struct TodayView: View {
         }
     }
 
+    private var canSwapWorkout: Bool {
+        selected.sets.isEmpty && (selected.drafts ?? [:]).isEmpty
+    }
+
+    private func switchTo(_ plan: GymPlan) {
+        guard canSwapWorkout else { return }
+        playing = nil
+        studio.update(shown) { current in
+            let before = current.plan
+            if current.apply(plan), before != plan { priorPlan = before }
+        }
+    }
+
+    private func useHomeWorkout() {
+        // Retain the day's cardio. A scheduled rest day has no automatic cardio.
+        let minutes: Int? = selected.plan.cardioMinutes ?? (selected.focus.hasCardio ? nil : 0)
+        switchTo(.homeGlutes(cardioMinutes: minutes))
+    }
+
+    private func sessionHint(_ day: GymDay) -> String {
+        if day.plan.isOriginalHomeGlutes { return "14:50 including breaks" }
+        if day.moves.contains(where: \.isHomeGlute) { return "Go at your own pace" }
+        return day.planned == day.moves.count ? "One set per exercise" : "Leave two reps in reserve"
+    }
+
     private var hero: some View {
         let d = selected
         let tint = d.focus.tint
@@ -175,24 +205,20 @@ struct TodayView: View {
                 Spacer()
                 if naming {
                     Button("Done") { naming = false }.frame(minHeight: 36)
-                } else if d.sets.isEmpty && (d.drafts ?? [:]).isEmpty {
+                } else if canSwapWorkout {
                     Menu {
                         ForEach(GymFocus.allCases, id: \.self) { preset in
                             Button(preset.rawValue) {
-                                studio.update(shown) { current in
-                                    var plan = GymPlan.standard(preset, week: current.week)
-                                    // Selecting a different program is a deliberate replacement.
-                                    if current.custom != nil { priorPlan = current.plan }
-                                    plan.cardioMinutes = nil
-                                    _ = current.apply(plan)
-                                }
+                                switchTo(.standard(preset, week: d.week))
                             }
                         }
+                        Button("Home glutes · 16:16", action: useHomeWorkout)
                     } label: { Label("Preset", systemImage: "chevron.down").font(.subheadline.bold()).frame(minHeight: 36) }
                 }
             }
-            if let priorPlan, d.sets.isEmpty && (d.drafts ?? [:]).isEmpty {
+            if let priorPlan, canSwapWorkout {
                 Button("Undo preset") {
+                    playing = nil
                     studio.update(shown) { _ = $0.apply(priorPlan) }
                     self.priorPlan = nil
                 }
@@ -213,9 +239,9 @@ struct TodayView: View {
                             .accessibilityLabel("Rename workout")
                     }
                     if d.planned > 0 {
-                        Text("\(d.moves.count) exercises" + (goal > 0 ? "  ·  \(goal) min cardio" : "  ·  Easy pace"))
+                        Text("\(d.moves.count) exercises" + (goal > 0 ? "  ·  \(goal) min cardio" : ""))
                             .font(.subheadline.weight(.medium)).foregroundColor(ZA.muted)
-                        Text(d.planned == d.moves.count ? "One set per exercise" : "Leave two reps in reserve")
+                        Text(sessionHint(d))
                             .font(.footnote).foregroundColor(ZA.muted)
                     } else {
                         Text(goal > 0 ? "Cardio only · \(goal) min" : "Take the day off or enjoy an easy walk.").foregroundColor(ZA.muted)
@@ -237,8 +263,15 @@ struct TodayView: View {
                     .buttonStyle(StudioCTA(tint: tint))
             } else if d.finished {
                 Button("See progress") { studio.tab = .progress }.buttonStyle(StudioCTA(tint: tint))
+            } else if d.plan.isOriginalHomeGlutes {
+                Button {
+                    playing = nil
+                    timedSession = SessionDate(id: shown)
+                } label: {
+                    Label(d.sets.isEmpty ? "Start intervals" : "Resume intervals", systemImage: "timer")
+                }.buttonStyle(StudioCTA(tint: tint)).disabled(vm.active || testing)
             } else {
-                Button { session = SessionDate(id: studio.now) } label: {
+                Button { playing = nil; session = SessionDate(id: studio.now) } label: {
                     Label(d.warm ? "Resume workout" : "Start workout", systemImage: "play.fill")
                 }.buttonStyle(StudioCTA(tint: tint)).disabled(vm.active || testing)
             }
@@ -260,16 +293,52 @@ struct TodayView: View {
 
     private var exercises: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if selected.plan.isHomeGlutes || selected.focus == .glutes || selected.focus == .light {
+                videoTile
+            }
             Text("Strength").font(.title2.bold())
             if !selected.moves.isEmpty {
-                Text(today || shown < studio.now
-                     ? "Tap + for each rep or check a set at zero to log the target. Tap a weight to change it."
-                     : "Adjust the targets here. Set tracking opens on the day of the workout.")
+                Text(trackingHint)
                     .font(.footnote).foregroundColor(ZA.muted)
             }
-            ForEach(selected.moves) { move in ExerciseCard(day: selected, move: move) }
+            ForEach(selected.moves) { move in ExerciseCard(day: selected, move: move, playing: $playing) }
             ExerciseAdder(date: shown)
         }
+    }
+
+    private var trackingHint: String {
+        if !today && shown > studio.now {
+            return "Adjust the targets here. Set tracking opens on the day of the workout."
+        }
+        if selected.moves.contains(where: \.isHomeGlute) {
+            return "Check a set at zero to log its target. Tap the number to fill it, then use + or − to adjust."
+        }
+        return "Tap + for each rep or check a set at zero to log the target. Tap a weight to change it."
+    }
+
+    private var videoTile: some View {
+        let isHome = selected.plan.isHomeGlutes
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("getfitbyivana").font(.subheadline.weight(.semibold)).foregroundColor(ZA.lime)
+                Spacer()
+                Text("16:16").font(.caption.bold().monospacedDigit())
+                    .padding(.vertical, 4).padding(.horizontal, 9).background(ZA.raised, in: Capsule())
+            }
+            Text(isHome ? "Follow along on video" : "Home glutes").font(.title3.bold())
+            Text("5 moves · No equipment").font(.subheadline).foregroundColor(ZA.muted)
+            HomeGlutesVideo(playing: $playing)
+            if !isHome && canSwapWorkout {
+                Button("Swap to home glutes", action: useHomeWorkout)
+                    .font(.subheadline.bold()).foregroundColor(ZA.ink)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(ZA.lime, in: RoundedRectangle(cornerRadius: 14))
+                    .accessibilityHint("Replaces strength exercises on this date and keeps the planned cardio")
+            } else if isHome && !selected.plan.isOriginalHomeGlutes {
+                Text("The video follows the original intervals. Start workout uses your edited targets.")
+                    .font(.footnote).foregroundColor(ZA.muted)
+            }
+        }.studioTile()
     }
 
     private func openCardio() {

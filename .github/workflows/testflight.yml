@@ -20,8 +20,12 @@ concurrency:
   group: testflight
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
   testflight:
+    if: github.ref == 'refs/heads/main'
     # App Store Connect only accepts builds made with the iOS 26 SDK (Xcode 26+).
     runs-on: macos-26
     env:
@@ -68,8 +72,9 @@ jobs:
       - name: Set version and API key
         if: steps.guard.outputs.skip == 'false'
         run: |
-          echo "VERSION=1.1.${{ github.run_number }}" >> "$GITHUB_ENV"
+          echo "VERSION=1.1.14" >> "$GITHUB_ENV"
           echo "BUILD=${{ github.run_number }}.${{ github.run_attempt }}" >> "$GITHUB_ENV"
+          umask 077
           KEY_PATH="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
           # Rebuild a clean PEM from whatever was pasted: tolerates Windows line
           # endings, a byte-order mark, stray spaces, missing BEGIN/END lines,

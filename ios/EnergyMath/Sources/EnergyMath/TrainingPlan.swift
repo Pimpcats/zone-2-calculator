@@ -1,7 +1,7 @@
 import Foundation
 
 extension GymMove {
-    static let library = lower + upper + core
+    static let library = lower + upper + core + homeGlutes
     var isCustom: Bool { id.hasPrefix("custom.") }
 }
 

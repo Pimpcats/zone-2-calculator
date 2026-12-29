@@ -6,15 +6,18 @@ struct GymMove: Identifiable {
     let reps: ClosedRange<Int>
     let instruction: String
     let sensation: String
+    var videoSets: [HomeGluteSet] = []
+    var intervalCue: String? = nil
 
-    var unit: String { id == "plank" ? "sec" : (id == "bug" ? "per side" : "reps") }
-    var usesLoad: Bool { id != "plank" && id != "bug" }
+    var unit: String { id == "plank" || isHomeGlute ? "sec" : (id == "bug" ? "per side" : "reps") }
+    var usesLoad: Bool { id != "plank" && id != "bug" && !isHomeGlute }
     var target: String {
         let range = reps.lowerBound == reps.upperBound ? "\(reps.lowerBound)" : "\(reps.lowerBound)–\(reps.upperBound)"
         return "\(range) \(unit)"
     }
     func sets(week: Int, light: Bool) -> Int {
-        week == 1 || light || id == "abduction" ? 1 : 2
+        if isHomeGlute { return videoSets.count }
+        return week == 1 || light || id == "abduction" ? 1 : 2
     }
 
     static let lower = [
@@ -70,7 +73,7 @@ enum GymFocus: String, Codable, CaseIterable {
         }
     }
     var hasCardio: Bool { self != .light && self != .rest }
-    static let schedule: [GymFocus] = [.glutes, .upper, .light, .core, .glutes, .core, .rest]
+    static let schedule: [GymFocus] = [.glutes, .upper, .glutes, .core, .glutes, .core, .rest]
 }
 
 struct GymSet: Codable, Equatable {
@@ -133,9 +136,12 @@ struct GymBook: Codable {
     }
     func day(_ date: Date, _ cal: Calendar = .current) -> GymDay {
         if let saved = days.first(where: { cal.isDate($0.date, inSameDayAs: date) }) { return saved }
-        let template = recurringPlan(date, cal)
+        let weekday = Self.weekday(date, cal)
+        // Wednesday is the video workout every week. Stored sessions and explicit
+        // repeats take precedence, including legacy light days and partial sets.
+        let template = recurringPlan(date, cal) ?? (weekday == 2 ? .homeGlutes(cardioMinutes: 0) : nil)
         return GymDay(date: date, week: week(date, cal),
-                      focus: template?.focus ?? GymFocus.schedule[Self.weekday(date, cal)], custom: template)
+                      focus: template?.focus ?? GymFocus.schedule[weekday], custom: template)
     }
     mutating func save(_ day: GymDay, _ cal: Calendar = .current) {
         days.removeAll { cal.isDate($0.date, inSameDayAs: day.date) }
