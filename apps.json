@@ -12,10 +12,10 @@
       "tintColor": "FF4146",
       "category": "healthcare",
       "screenshotURLs": [],
-      "version": "1.0.79",
-      "versionDate": "2026-12-29T04:37:51Z",
+      "version": "1.0.80",
+      "versionDate": "2026-12-29T07:22:42Z",
       "downloadURL": "https://github.com/Pimpcats/zone-2-calculator/releases/download/latest/ZoneAlert.ipa",
-      "size": 1218460,
+      "size": 1409015,
       "appPermissions": {
         "entitlements": [],
         "privacy": {
@@ -28,11 +28,11 @@
       },
       "versions": [
         {
-          "version": "1.0.79",
-          "date": "2026-12-29T04:37:51Z",
+          "version": "1.0.80",
+          "date": "2026-12-29T07:22:42Z",
           "localizedDescription": "Latest build.",
           "downloadURL": "https://github.com/Pimpcats/zone-2-calculator/releases/download/latest/ZoneAlert.ipa",
-          "size": 1218460,
+          "size": 1409015,
           "minOSVersion": "16.0",
           "appPermissions": {
             "entitlements": [],
